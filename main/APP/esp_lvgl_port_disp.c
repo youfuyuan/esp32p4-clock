@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_lcd_mipi_dsi.h"
+#include "driver/ppa.h"
 #include "esp_lcd_panel_rgb.h"
 #include "esp_lvgl_port_disp.h"
 
@@ -33,6 +34,11 @@ typedef struct {
     lv_color_t                *trans_buf;       /* 发送到驱动的缓冲区 */
     uint32_t                  trans_size;       /* 单次传输的最大大小 */
     SemaphoreHandle_t         trans_sem;        /* 空闲传输互斥锁 */
+    ppa_client_handle_t       ppa_srm;           /* PPA旋转客户端 */
+    void                      *ppa_out_buf;      /* PPA旋转输出帧缓冲 */
+    uint32_t                  ppa_out_size;     /* PPA输出缓冲区字节数 */
+    uint32_t                  ppa_in_w;         /* LVGL逻辑画布宽度 */
+    uint32_t                  ppa_in_h;         /* LVGL逻辑画布高度 */
 } lvgl_port_display_ctx_t;
 
 /*******************************************************************************
@@ -103,6 +109,40 @@ lv_disp_t *lvgl_port_add_disp(const lvgl_port_display_cfg_t *disp_cfg)
  * @return lv_display_t* 返回一个表示显示设备的lv_display_t对象指针，
  *         如果添加失败则返回NULL。
  */
+static esp_err_t lvgl_port_ppa_rotate_init(lvgl_port_display_ctx_t *disp_ctx, const lvgl_port_display_cfg_t *disp_cfg)
+{
+    /* 仅对本项目的 HX8399 1080x1920 竖屏执行横屏逻辑画布 + PPA 旋转 */
+    if (disp_cfg->hres != 1920 || disp_cfg->vres != 1080) { return ESP_OK; }
+    const uint32_t out_w = disp_cfg->vres;
+    const uint32_t out_h = disp_cfg->hres;
+    const uint32_t out_size = out_w * out_h * sizeof(lv_color_t);
+    const ppa_client_config_t ppa_cfg = { .oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1 };
+
+    ESP_RETURN_ON_ERROR(ppa_register_client(&ppa_cfg, &disp_ctx->ppa_srm), TAG, "PPA client register failed");
+    disp_ctx->ppa_out_buf = heap_caps_aligned_alloc(64, out_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (disp_ctx->ppa_out_buf == NULL) {
+        ppa_unregister_client(disp_ctx->ppa_srm);
+        disp_ctx->ppa_srm = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    disp_ctx->ppa_out_size = out_size;
+    disp_ctx->ppa_in_w = disp_cfg->hres;
+    disp_ctx->ppa_in_h = disp_cfg->vres;
+    ESP_LOGI(TAG, "PPA 90-degree rotation ready: %lux%lu -> %lux%lu, output=%lu bytes", (unsigned long)disp_ctx->ppa_in_w, (unsigned long)disp_ctx->ppa_in_h, (unsigned long)out_w, (unsigned long)out_h, (unsigned long)out_size);
+    return ESP_OK;
+}
+
+static esp_err_t lvgl_port_ppa_rotate_frame(lvgl_port_display_ctx_t *disp_ctx, const void *src)
+{
+    const ppa_srm_oper_config_t ppa_cfg = {
+        .in = { .buffer = src, .pic_w = disp_ctx->ppa_in_w, .pic_h = disp_ctx->ppa_in_h, .block_w = disp_ctx->ppa_in_w, .block_h = disp_ctx->ppa_in_h, .block_offset_x = 0, .block_offset_y = 0, .srm_cm = PPA_SRM_COLOR_MODE_RGB565 },
+        .out = { .buffer = disp_ctx->ppa_out_buf, .buffer_size = disp_ctx->ppa_out_size, .pic_w = disp_ctx->ppa_in_h, .pic_h = disp_ctx->ppa_in_w, .block_offset_x = 0, .block_offset_y = 0, .srm_cm = PPA_SRM_COLOR_MODE_RGB565 },
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_90, .scale_x = 1.0f, .scale_y = 1.0f,
+        .mirror_x = false, .mirror_y = false, .rgb_swap = false, .byte_swap = false, .mode = PPA_TRANS_MODE_BLOCKING,
+    };
+    return ppa_do_scale_rotate_mirror(disp_ctx->ppa_srm, &ppa_cfg);
+}
+
 lv_display_t *lvgl_port_add_disp_dsi(const lvgl_port_display_cfg_t *disp_cfg, const lvgl_port_display_dsi_cfg_t *dsi_cfg)
 {
     /* 确保DSI配置不为空 */
@@ -120,6 +160,7 @@ lv_display_t *lvgl_port_add_disp_dsi(const lvgl_port_display_cfg_t *disp_cfg, co
     {
         /* 获取显示上下文 */
         lvgl_port_display_ctx_t *disp_ctx = lvgl_port_get_display_ctx(disp);
+        ESP_ERROR_CHECK(lvgl_port_ppa_rotate_init(disp_ctx, disp_cfg));
 #if LVGL_PORT_HANDLE_FLUSH_READY
         /* 设置显示类型为DSI */
         disp_ctx->disp_type = LVGL_PORT_DISP_TYPE_DSI;
@@ -230,6 +271,8 @@ esp_err_t lvgl_port_remove_disp(lv_disp_t *disp)
     {
         vSemaphoreDelete(disp_ctx->trans_sem);
     }
+    if (disp_ctx->ppa_srm) { ppa_unregister_client(disp_ctx->ppa_srm); }
+    if (disp_ctx->ppa_out_buf) { heap_caps_free(disp_ctx->ppa_out_buf); }
 
     /* 调用LVGL函数移除显示器 */
     lv_disp_remove(disp);
@@ -691,8 +734,14 @@ static void lvgl_port_flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, 
             /* 如果是最后一个绘制区域，则进行绘制 */
             if (lv_disp_flush_is_last(drv))
             {
-                /* 如果接口是I80或SPI，此步骤不能用于绘图 */
-                esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, x_start, y_start, x_end + 1, y_end + 1, color_map);
+                /* PPA路径：LVGL以横屏逻辑画布绘制，硬件旋转后输出到竖屏DSI面板 */
+                if (disp_ctx->ppa_srm != NULL && drv->full_refresh) {
+                    esp_err_t ppa_ret = lvgl_port_ppa_rotate_frame(disp_ctx, color_map);
+                    if (ppa_ret != ESP_OK) { ESP_LOGE(TAG, "PPA rotate failed: %s", esp_err_to_name(ppa_ret)); lv_disp_flush_ready(drv); return; }
+                    esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, 0, 0, disp_ctx->ppa_in_h, disp_ctx->ppa_in_w, disp_ctx->ppa_out_buf);
+                } else {
+                    esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, x_start, y_start, x_end + 1, y_end + 1, color_map);
+                }
                 /* 等待最后一个帧缓冲区完成传输 */
                 xSemaphoreTake(disp_ctx->trans_sem, 0);
                 xSemaphoreTake(disp_ctx->trans_sem, portMAX_DELAY);

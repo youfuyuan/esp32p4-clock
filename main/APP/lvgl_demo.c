@@ -47,7 +47,7 @@ lv_disp_t *lv_port_disp_init(void)
 #endif
             .rotation = {           /* 必须与RGBLCD配置一样 */
                 .swap_xy = false,
-                .mirror_x = false,
+                .mirror_x = (lcddev.width == 1080 && lcddev.height == 1920) ? false : true,
                 .mirror_y = false,
             },
             .flags = {
@@ -76,14 +76,14 @@ lv_disp_t *lv_port_disp_init(void)
             .io_handle = lcddev.lcd_dbi_io,         /* 设置io_handle为lcddev.lcd_dbi_io，用于处理显示设备的IO操作 */
             .panel_handle = lcddev.lcd_panel_handle,/* 设置panel_handle为lcddev.lcd_panel_handle，用于处理显示设备的面板操作 */
             .control_handle = NULL,                 /* 设置control_handle为NULL，用于处理显示设备的控制操作 */
-            .buffer_size = lcddev.width * lcddev.height,    /* 设置buffer_size为lcddev.height * lcddev.height，用于设置显示设备的缓冲区大小 */
-            .double_buffer = true,                 /* 设置double_buffer为false，用于设置显示设备是否使用双缓冲 */
-            .hres = lcddev.width,                   /* 设置hres为lcddev.width，用于设置显示设备的水平分辨率 */
-            .vres = lcddev.height,                  /* 设置vres为lcddev.height，用于设置显示设备的垂直分辨率 */
+            .buffer_size = lcddev.width * lcddev.height,    /* 横屏逻辑画布与竖屏物理屏像素总数相同 */
+            .double_buffer = false,                /* avoid_tearing模式直接使用DSI双帧缓冲 */
+            .hres = (lcddev.width == 1080 && lcddev.height == 1920) ? lcddev.height : lcddev.width,
+            .vres = (lcddev.width == 1080 && lcddev.height == 1920) ? lcddev.width : lcddev.height,
             .monochrome = false,                    /* 设置monochrome为false，用于设置显示设备是否为单色 */
             .rotation = {                           /* 旋转值必须与esp_lcd中用于屏幕初始设置的值相同 */
                 .swap_xy = false,
-                .mirror_x = true,
+                .mirror_x = (lcddev.width == 1080 && lcddev.height == 1920) ? false : true,
                 .mirror_y = false,
             },
 #if LVGL_VERSION_MAJOR >= 9                     /* LVGL9？ */
@@ -100,8 +100,8 @@ lv_disp_t *lv_port_disp_init(void)
                 .swap_bytes = (BSP_LCD_BIGENDIAN ? true : false),
 #endif
                 .sw_rotate = false,                 /* SW旋转不支持避免撕裂 */
-                .full_refresh = false,              /* 全屏刷新 */
-                .direct_mode = true,                /* 使用屏幕大小的缓冲区并绘制到绝对坐标 */
+                .full_refresh = (lcddev.width == 1080 && lcddev.height == 1920),
+                .direct_mode = !(lcddev.width == 1080 && lcddev.height == 1920),
             }
         };
 
@@ -131,8 +131,14 @@ void touchpad_read(lv_indev_drv_t *indev_drv, lv_indev_data_t *data)
 
     if (tp_dev.sta & TP_PRES_DOWN) /* 检查触摸是否按下 */
     {
-        data->point.x = tp_dev.x[0]; /* 获取触摸点X坐标 */
-        data->point.y = tp_dev.y[0]; /* 获取触摸点Y坐标 */
+        /* 触摸IC返回物理竖屏坐标，反变换为LVGL横屏逻辑坐标（对应PPA逆时针90度） */
+        if (lcddev.width == 1080 && lcddev.height == 1920) {
+            data->point.x = lcddev.height - 1 - tp_dev.y[0];
+            data->point.y = tp_dev.x[0];
+        } else {
+            data->point.x = tp_dev.x[0];
+            data->point.y = tp_dev.y[0];
+        }
         data->state = LV_INDEV_STATE_PRESSED; /* 设置状态为按下 */
     }
     else
