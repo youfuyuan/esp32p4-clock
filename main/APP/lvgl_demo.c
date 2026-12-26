@@ -18,6 +18,7 @@
 #include "demos/lv_demos.h"
 #include "esp_lvgl_port.h"
 #include "esp_lvgl_port_disp.h"
+#include "weather_clock.h"
 
 
 /**
@@ -260,7 +261,7 @@ void lvgl_demo(void)
     /* 锁定互斥锁，因为LVGL API不是线程安全的 */
     if (lvgl_port_lock(0))
     {
-        lvgl_basic_demo();
+        weather_clock_ui_init();
 
         /* 官方demo,需要在SDK Configuration中开启对应Demo */
         //lv_demo_music();

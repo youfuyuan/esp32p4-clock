@@ -5,6 +5,7 @@
 #include "lcd.h"
 #include <stdio.h>
 #include "lvgl_demo.h"
+#include "weather_clock.h"
 
 void app_main(void)
 {
@@ -22,6 +23,7 @@ void app_main(void)
     //lcd_init();                 /* LCD屏初始化 */
 
     lvgl_demo();
+    ESP_ERROR_CHECK(weather_clock_start());
 
     //while (1)
     //{
