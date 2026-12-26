@@ -165,6 +165,74 @@ lv_indev_t *lv_port_indev_init(void)
     return lv_indev_drv_register(&indev_drv);
 }
 
+static void counter_button_event_cb(lv_event_t *e)
+{
+    lv_obj_t *counter_label = lv_event_get_user_data(e);
+    static uint32_t count;
+
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED)
+    {
+        count++;
+        lv_label_set_text_fmt(counter_label, "Clicked: %lu", (unsigned long)count);
+    }
+}
+
+static void slider_event_cb(lv_event_t *e)
+{
+    lv_obj_t *value_label = lv_event_get_user_data(e);
+    lv_obj_t *slider = lv_event_get_target(e);
+    int32_t value = lv_slider_get_value(slider);
+
+    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED)
+    {
+        lv_label_set_text_fmt(value_label, "Brightness: %ld%%", (long)value);
+    }
+}
+
+static void lvgl_basic_demo(void)
+{
+    lv_obj_t *screen = lv_scr_act();
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0x0B1220), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, LV_PART_MAIN);
+
+    lv_obj_t *title = lv_label_create(screen);
+    lv_label_set_text(title, "LVGL Widget Demo");
+    lv_obj_set_style_text_color(title, lv_color_hex(0xF8FAFC), LV_PART_MAIN);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
+
+    lv_obj_t *counter_label = lv_label_create(screen);
+    lv_label_set_text(counter_label, "Clicked: 0");
+    lv_obj_set_style_text_color(counter_label, lv_color_hex(0x38BDF8), LV_PART_MAIN);
+    lv_obj_align(counter_label, LV_ALIGN_CENTER, 0, -70);
+
+    lv_obj_t *button = lv_btn_create(screen);
+    lv_obj_set_size(button, 180, 56);
+    lv_obj_align(button, LV_ALIGN_CENTER, 0, -10);
+    lv_obj_set_style_bg_color(button, lv_color_hex(0x2563EB), LV_PART_MAIN);
+    lv_obj_set_style_radius(button, 12, LV_PART_MAIN);
+    lv_obj_add_event_cb(button, counter_button_event_cb, LV_EVENT_CLICKED, counter_label);
+
+    lv_obj_t *button_label = lv_label_create(button);
+    lv_label_set_text(button_label, "Press me");
+    lv_obj_set_style_text_color(button_label, lv_color_white(), LV_PART_MAIN);
+    lv_obj_center(button_label);
+
+    lv_obj_t *value_label = lv_label_create(screen);
+    lv_label_set_text(value_label, "Brightness: 50%");
+    lv_obj_set_style_text_color(value_label, lv_color_hex(0xA7F3D0), LV_PART_MAIN);
+    lv_obj_align(value_label, LV_ALIGN_CENTER, 0, 70);
+
+    lv_obj_t *slider = lv_slider_create(screen);
+    lv_obj_set_width(slider, 220);
+    lv_slider_set_range(slider, 0, 100);
+    lv_slider_set_value(slider, 50, LV_ANIM_OFF);
+    lv_obj_align(slider, LV_ALIGN_CENTER, 0, 115);
+    lv_obj_set_style_bg_color(slider, lv_color_hex(0x334155), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(slider, lv_color_hex(0x10B981), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(slider, lv_color_hex(0xF8FAFC), LV_PART_KNOB);
+    lv_obj_add_event_cb(slider, slider_event_cb, LV_EVENT_VALUE_CHANGED, value_label);
+}
+
 /**
  * @brief       lvgl_demo入口函数
  * @param       无
@@ -180,9 +248,14 @@ void lvgl_demo(void)
     lv_port_disp_init();    /* lvgl显示接口初始化,放在lv_init()的后面 */
     lv_port_indev_init();   /* lvgl输入接口初始化,放在lv_init()的后面 */
 
+    //lv_display_set_rotation(display, LV_DISPLAY_ROTATION_90);
+
+
     /* 锁定互斥锁，因为LVGL API不是线程安全的 */
     if (lvgl_port_lock(0))
     {
+        lvgl_basic_demo();
+
         /* 官方demo,需要在SDK Configuration中开启对应Demo */
         //lv_demo_music();
         //lv_demo_benchmark();
