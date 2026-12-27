@@ -15,5 +15,23 @@ typedef struct {
  * Passing NULL or zero entries clears the list. */
 void wifi_ui_set_networks(const wifi_ui_network_t *networks, size_t count);
 
+typedef enum {
+    WIFI_UI_IDLE,
+    WIFI_UI_WORKING,
+    WIFI_UI_SUCCESS,
+    WIFI_UI_ERROR
+} wifi_ui_status_t;
+
+/* Called on the LVGL thread when the user presses Connect. Strings are valid
+ * only during the callback. Copy them if they are needed after returning. */
+typedef void (*wifi_ui_submit_cb_t)(uint32_t request_id, const char *name,
+                                    const char *password, void *user_data);
+void wifi_ui_set_submit_callback(wifi_ui_submit_cb_t callback, void *user_data);
+
+/* Update the password page for the given request from the LVGL thread or under its lock.
+ * Updates for requests that are no longer visible are ignored.
+ * message may be NULL for the default text. The text is copied by LVGL. */
+void wifi_ui_set_status(uint32_t request_id, wifi_ui_status_t status, const char *message);
+
 /* Open the Wi-Fi interface preview from the settings page. Call under the LVGL lock. */
 void wifi_ui_open(void);

@@ -15,11 +15,14 @@ extern const lv_font_t weather_font_48;
 static wifi_ui_network_t s_networks[WIFI_UI_MAX_NETWORKS];
 static size_t s_network_count;
 
-static lv_obj_t *s_root, *s_password, *s_feedback, *s_visibility;
+static lv_obj_t *s_root, *s_password, *s_feedback, *s_visibility, *s_submit;
 static const lv_font_t *s_font;
 static int s_width, s_height, s_margin, s_unit;
 static wifi_ui_network_t s_current;
 static bool s_visible, s_list_page;
+static wifi_ui_submit_cb_t s_submit_cb;
+static void *s_submit_data;
+static uint32_t s_next_request, s_active_request;
 static TaskHandle_t s_wifi_scan_task;
 
 static void wifi_scan_task(void *arg)
@@ -92,6 +95,8 @@ static void close_ui(lv_event_t *event)
     lv_obj_t *root = s_root;
     s_root = NULL;
     s_password = s_feedback = s_visibility = NULL;
+    s_submit = NULL;
+    s_active_request = 0;
     s_list_page = false;
     if (root) lv_obj_del(root);
 }
@@ -111,21 +116,114 @@ static void toggle_visibility(lv_event_t *event)
     lv_obj_center(s_visibility);
 }
 
-static void preview_connect(lv_event_t *event)
+void wifi_ui_set_submit_callback(wifi_ui_submit_cb_t callback, void *user_data)
+{
+    s_submit_cb = callback;
+    s_submit_data = user_data;
+}
+
+void wifi_ui_set_status(uint32_t request_id, wifi_ui_status_t status, const char *message)
+{
+    if (!request_id || request_id != s_active_request || !s_root || s_list_page || !s_feedback) return;
+    const char *defaults[] = {"等待输入", "正在连接", "连接成功", "连接失败，请重试"};
+    const uint32_t colors[] = {0x91A6BE, 0x22C7C1, 0x62DDB2, 0xFF8585};
+    if ((unsigned)status > WIFI_UI_ERROR) return;
+    lv_label_set_text(s_feedback, message ? message : defaults[status]);
+    lv_obj_set_style_text_color(s_feedback, lv_color_hex(colors[status]), 0);
+    if (status == WIFI_UI_WORKING || status == WIFI_UI_SUCCESS)
+        lv_obj_add_state(s_submit, LV_STATE_DISABLED);
+    else
+        lv_obj_clear_state(s_submit, LV_STATE_DISABLED);
+}
+
+static void submit_password(lv_event_t *event)
 {
     (void)event;
     if (s_current.secured && !lv_textarea_get_text(s_password)[0]) {
         lv_label_set_text(s_feedback, "请先输入密码");
-    } else {
-        lv_label_set_text(s_feedback, "界面演示，尚未连接");
-        lv_textarea_set_text(s_password, "");
+        lv_obj_set_style_text_color(s_feedback, lv_color_hex(0xFF8585), 0);
+        return;
+    }
+    if (!s_submit_cb) {
+        lv_label_set_text(s_feedback, "尚未设置提交处理");
+        lv_obj_set_style_text_color(s_feedback, lv_color_hex(0xFF8585), 0);
+        return;
+    }
+    char name[sizeof(s_current.name)];
+    char password[257];
+    const char *input = lv_textarea_get_text(s_password);
+    if (strlen(input) >= sizeof(password)) return;
+    memcpy(name, s_current.name, sizeof(name));
+    strcpy(password, input);
+    lv_textarea_set_text(s_password, "");
+    if (++s_next_request == 0) ++s_next_request;
+    s_active_request = s_next_request;
+    wifi_ui_set_status(s_active_request, WIFI_UI_WORKING, NULL);
+    s_submit_cb(s_active_request, name, password, s_submit_data);
+    /* Erase the temporary copy after the callback returns. */
+    volatile char *wipe = password;
+    for (size_t i = 0; i < sizeof(password); i++) wipe[i] = 0;
+}
+
+/* Each entry is one key. Newlines separate rows in an LVGL button matrix. */
+static const char *s_keys_lower[] = {
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "\n",
+    "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n",
+    "a", "s", "d", "f", "g", "h", "j", "k", "l", "\n",
+    "Shift", "z", "x", "c", "v", "b", "n", "m", "Del", "\n",
+    "123", ",", "Space", ".", "Done", ""
+};
+static const char *s_keys_upper[] = {
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "\n",
+    "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
+    "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
+    "Shift", "Z", "X", "C", "V", "B", "N", "M", "Del", "\n",
+    "123", ",", "Space", ".", "Done", ""
+};
+static const char *s_keys_symbols[] = {
+    "!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "\n",
+    "-", "_", "=", "+", "[", "]", "{", "}", "\\", "|", "\n",
+    ";", ":", "'", "\"", ",", ".", "/", "?", "`", "~", "\n",
+    "<", ">", "Del", "\n", "abc", "Space", "Done", ""
+};
+static unsigned s_key_mode;
+
+static void keyboard_map(lv_obj_t *keyboard, unsigned mode)
+{
+    s_key_mode = mode;
+    const char **map = mode == 1 ? s_keys_upper : mode == 2 ? s_keys_symbols : s_keys_lower;
+    lv_btnmatrix_set_map(keyboard, map);
+    uint16_t id = 0;
+    for (size_t i = 0; map[i][0]; i++) {
+        if (!strcmp(map[i], "\n")) continue;
+        lv_btnmatrix_set_btn_width(keyboard, id, 1);
+        lv_btnmatrix_clear_btn_ctrl(keyboard, id, LV_BTNMATRIX_CTRL_NO_REPEAT);
+        if (!strcmp(map[i], "Space")) lv_btnmatrix_set_btn_width(keyboard, id, 5);
+        else if (!strcmp(map[i], "Shift") || !strcmp(map[i], "Del") ||
+                 !strcmp(map[i], "Done") || !strcmp(map[i], "123") || !strcmp(map[i], "abc"))
+            lv_btnmatrix_set_btn_width(keyboard, id, 2);
+        if (strcmp(map[i], "Del")) lv_btnmatrix_set_btn_ctrl(keyboard, id, LV_BTNMATRIX_CTRL_NO_REPEAT);
+        id++;
     }
 }
 
-static void keyboard_ready(lv_event_t *event)
+static void keyboard_input(lv_event_t *event)
 {
     lv_obj_t *keyboard = lv_event_get_target(event);
-    lv_obj_add_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *textarea = lv_event_get_user_data(event);
+    uint16_t id = lv_btnmatrix_get_selected_btn(keyboard);
+    if (id == LV_BTNMATRIX_BTN_NONE) return;
+    const char *key = lv_btnmatrix_get_btn_text(keyboard, id);
+    if (!key) return;
+    if (!strcmp(key, "Shift")) keyboard_map(keyboard, s_key_mode == 1 ? 0 : 1);
+    else if (!strcmp(key, "123")) keyboard_map(keyboard, 2);
+    else if (!strcmp(key, "abc")) keyboard_map(keyboard, 0);
+    else if (!strcmp(key, "Done")) lv_obj_add_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
+    else if (!strcmp(key, "Del")) lv_textarea_del_char(textarea);
+    else {
+        lv_textarea_add_text(textarea, !strcmp(key, "Space") ? " " : key);
+        if (s_key_mode == 1 && key[0] >= 'A' && key[0] <= 'Z') keyboard_map(keyboard, 0);
+    }
 }
 
 static void show_keyboard(lv_event_t *event)
@@ -138,16 +236,19 @@ static void show_password(void)
 {
     lv_obj_clean(s_root);
     s_list_page = false;
+    s_active_request = 0;
     s_visible = false;
-    int bar_h = s_unit * 2;
-    action(s_root, s_margin, s_margin, s_unit * 3, bar_h, "返回", false, back_to_list, NULL);
+    int bar_h = s_height * 10 / 100;
+    int top = s_height * 3 / 100;
+    action(s_root, s_margin, top, s_unit * 3, bar_h, "返回", false, back_to_list, NULL);
     lv_obj_t *title = label(s_root, s_current.name, 0xF1F6FF);
-    lv_obj_set_pos(title, s_margin + s_unit * 3 + s_margin, s_margin + s_unit / 3);
+    lv_obj_set_width(title, s_width - 2 * s_margin - s_unit * 3 - s_unit / 2);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(title, s_margin + s_unit * 3 + s_unit / 2, top + bar_h / 5);
 
-    int field_y = s_margin + bar_h + s_unit / 2;
-    lv_obj_t *field_title = label(s_root, "密码", 0x91A6BE);
-    lv_obj_set_pos(field_title, s_margin, field_y);
-    field_y += s_unit;
+    lv_obj_t *field_title = label(s_root, s_current.secured ? "密码" : "无需密码", 0x91A6BE);
+    lv_obj_set_pos(field_title, s_margin, s_height * 15 / 100);
+    int field_y = s_height * 22 / 100;
     s_password = lv_textarea_create(s_root);
     lv_obj_set_pos(s_password, s_margin, field_y);
     lv_obj_set_size(s_password, s_width - 2 * s_margin - s_unit * 3, bar_h);
@@ -161,26 +262,38 @@ static void show_password(void)
     lv_obj_t *visibility = action(s_root, s_width - s_margin - s_unit * 5 / 2,
         field_y, s_unit * 5 / 2, bar_h, "显示", false, toggle_visibility, NULL);
     s_visibility = lv_obj_get_child(visibility, 0);
+    if (!s_current.secured) {
+        lv_obj_add_state(s_password, LV_STATE_DISABLED);
+        lv_obj_add_flag(visibility, LV_OBJ_FLAG_HIDDEN);
+    }
 
-    int keyboard_h = s_height * 43 / 100;
-    int keyboard_y = s_height - keyboard_h - s_margin;
-    int button_y = field_y + bar_h + s_unit / 3;
-    action(s_root, s_width - s_margin - s_unit * 3, button_y,
-           s_unit * 3, bar_h, "连接", true, preview_connect, NULL);
-    s_feedback = label(s_root, "界面演示", 0x62DDB2);
+    int keyboard_y = s_height * 50 / 100;
+    int keyboard_h = s_height * 47 / 100;
+    int button_y = s_height * 37 / 100;
+    s_submit = action(s_root, s_width - s_margin - s_unit * 3, button_y,
+           s_unit * 3, bar_h, "连接", true, submit_password, NULL);
+    s_feedback = label(s_root, s_current.secured ? "请输入密码" : "无需密码", 0x91A6BE);
     lv_obj_set_width(s_feedback, s_width - 2 * s_margin - s_unit * 4);
-    lv_obj_set_pos(s_feedback, s_margin, button_y + s_unit / 3);
-    lv_obj_t *keyboard = lv_keyboard_create(s_root);
+    lv_obj_set_height(s_feedback, bar_h);
+    lv_label_set_long_mode(s_feedback, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(s_feedback, s_margin, button_y + bar_h / 5);
+    lv_obj_t *keyboard = lv_btnmatrix_create(s_root);
     lv_obj_set_pos(keyboard, s_margin, keyboard_y);
     lv_obj_set_size(keyboard, s_width - 2 * s_margin, keyboard_h);
     lv_obj_set_style_bg_color(keyboard, lv_color_hex(0x1B2638), 0);
     lv_obj_set_style_bg_color(keyboard, lv_color_hex(0x30435A), LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(keyboard, lv_color_hex(0x22C7C1), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(keyboard, lv_color_hex(0x102130), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_radius(keyboard, s_unit / 8, LV_PART_ITEMS);
+    lv_obj_set_style_pad_all(keyboard, 5, LV_PART_MAIN);
+    lv_obj_set_style_pad_row(keyboard, 5, LV_PART_MAIN);
+    lv_obj_set_style_pad_column(keyboard, 5, LV_PART_MAIN);
     lv_obj_set_style_text_font(keyboard, s_height >= 700 ? &lv_font_montserrat_28 : &lv_font_montserrat_20, LV_PART_ITEMS);
     lv_obj_set_style_text_color(keyboard, lv_color_hex(0xF1F6FF), LV_PART_ITEMS);
-    lv_keyboard_set_textarea(keyboard, s_password);
+    keyboard_map(keyboard, 0);
+    lv_obj_add_event_cb(keyboard, keyboard_input, LV_EVENT_VALUE_CHANGED, s_password);
     lv_obj_add_event_cb(s_password, show_keyboard, LV_EVENT_CLICKED, keyboard);
-    lv_obj_add_event_cb(keyboard, keyboard_ready, LV_EVENT_READY, NULL);
-    lv_obj_add_event_cb(keyboard, keyboard_ready, LV_EVENT_CANCEL, NULL);
+    if (!s_current.secured) lv_obj_add_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void select_network(lv_event_t *event)
@@ -203,6 +316,8 @@ static void show_list(void)
 {
     lv_obj_clean(s_root);
     s_list_page = true;
+    s_active_request = 0;
+    s_submit = s_feedback = NULL;
     s_password = s_visibility = NULL;
     int bar_h = s_unit * 2;
     action(s_root, s_margin, s_margin, s_unit * 3, bar_h, "返回", false, close_ui, NULL);
