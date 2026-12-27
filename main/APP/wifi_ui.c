@@ -1,4 +1,7 @@
 #include "wifi_ui.h"
+#include "wifi_connect.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lvgl.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,6 +20,29 @@ static const lv_font_t *s_font;
 static int s_width, s_height, s_margin, s_unit;
 static wifi_ui_network_t s_current;
 static bool s_visible, s_list_page;
+static TaskHandle_t s_wifi_scan_task;
+
+static void wifi_scan_task(void *arg)
+{
+    (void)arg;
+    wifi_scan();
+    s_wifi_scan_task = NULL;
+    vTaskDelete(NULL);
+}
+
+static void start_wifi_scan(void)
+{
+    if (s_wifi_scan_task) return;
+
+    BaseType_t result = xTaskCreate(
+        wifi_scan_task,
+        "wifi_scan",
+        6144,
+        NULL,
+        4,
+        &s_wifi_scan_task);
+    if (result != pdPASS) s_wifi_scan_task = NULL;
+}
 
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h,
                        uint32_t color, int radius)
@@ -168,7 +194,9 @@ static void select_network(lv_event_t *event)
 static void refresh_list(lv_event_t *event)
 {
     (void)event;
+    wifi_ui_set_networks(NULL, 0);
     show_list();
+    start_wifi_scan();
 }
 
 static void show_list(void)
@@ -249,4 +277,5 @@ void wifi_ui_open(void)
     s_root = panel(lv_layer_top(), 0, 0, s_width, s_height, 0x101827, 0);
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);
     show_list();
+    start_wifi_scan();
 }
