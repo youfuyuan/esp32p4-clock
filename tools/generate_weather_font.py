@@ -72,7 +72,15 @@ ui_characters = sorted(set(map(ord, "".join(chr(i) for i in range(32, 127)) +
     "深圳天气实时当前温度体感湿度风速今日最高最低晴晴间少云多阴雾雨小中大雪雷暴冻毛阵未知"
     "网络未连接正在获取更新失败向上下左右滑动返回时钟数据来自东北西南偏无风查看等待"
     "°℃")))
-ui_characters = sorted(set(ui_characters) | {ord(c) for c in (Path("main/APP/desktop_tools.c").read_text() + Path("main/APP/clock_settings.c").read_text()) if "\u4e00" <= c <= "\u9fff"})
+# Include Chinese characters from all UI strings so new labels get glyphs too.
+ui_sources = ("weather_clock.c", "weather_dashboard.c", "desktop_tools.c", "clock_settings.c")
+ui_strings = []
+for source in ui_sources:
+    contents = (Path("main/APP") / source).read_text()
+    ui_strings.extend(re.findall(r'"(?:\\.|[^"\\])*"', contents))
+ui_characters = sorted(set(ui_characters) | {
+    ord(c) for text in ui_strings for c in text if "\u4e00" <= c <= "\u9fff"
+})
 library = ptr()
 face = C.POINTER(Face)()
 check(ft.FT_Init_FreeType(C.byref(library)))
