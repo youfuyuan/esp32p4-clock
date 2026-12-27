@@ -17,15 +17,14 @@
 
 static const char *TAG = "desktop_clock";
 static EventGroupHandle_t s_events;
-static lv_obj_t *s_segments[6][7];
+typedef struct {
+    lv_obj_t *card;
+    lv_obj_t *segments[7];
+} flip_card_t;
+static flip_card_t s_cards[6];
 static lv_obj_t *s_status;
 static lv_obj_t *s_date;
 static int s_last_digits[6] = {-1, -1, -1, -1, -1, -1};
-
-/* Bits follow the usual a, b, c, d, e, f, g segment order. */
-static const unsigned char digit_masks[10] = {
-    0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f
-};
 
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -71,44 +70,69 @@ static void network_task(void *arg)
     vTaskDelete(NULL);
 }
 
-static lv_obj_t *block(lv_obj_t *parent, int x, int y, int w, int h)
-{
-    lv_obj_t *obj = lv_obj_create(parent);
-    lv_obj_remove_style_all(obj);
-    lv_obj_set_pos(obj, x, y);
-    lv_obj_set_size(obj, w, h);
-    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(0x142D36), 0);
-    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
-    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-    return obj;
-}
-
-static void make_digit(lv_obj_t *screen, int index, int x, int y, int w, int h)
-{
-    int t = h / 12;
-    if (t < 2) t = 2;
-    int mid = h / 2;
-    int half = mid - 2 * t;
-    if (half < 1) half = 1;
-    s_segments[index][0] = block(screen, x+t, y, w-2*t, t);
-    s_segments[index][1] = block(screen, x+w-t, y+t, t, half);
-    s_segments[index][2] = block(screen, x+w-t, y+mid+t/2, t, half);
-    s_segments[index][3] = block(screen, x+t, y+h-t, w-2*t, t);
-    s_segments[index][4] = block(screen, x, y+mid+t/2, t, half);
-    s_segments[index][5] = block(screen, x, y+t, t, half);
-    s_segments[index][6] = block(screen, x+t, y+mid-t/2, w-2*t, t);
-}
+/* Segment order: top, upper right, lower right, bottom, lower left,
+ * upper left, middle. */
+static const unsigned char digit_masks[10] = {
+    0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f
+};
 
 static void show_digit(int index, int digit)
 {
     if (s_last_digits[index] == digit) return;
     s_last_digits[index] = digit;
     unsigned mask = digit < 0 ? 0 : digit_masks[digit];
-    for (int j = 0; j < 7; j++) {
-        lv_obj_set_style_bg_color(s_segments[index][j],
-            lv_color_hex((mask & (1U << j)) ? 0x62F5D1 : 0x142D36), 0);
+    for (int i = 0; i < 7; i++) {
+        lv_obj_t *seg = s_cards[index].segments[i];
+        if (mask & (1U << i)) lv_obj_clear_flag(seg, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(seg, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+static lv_obj_t *surface(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius)
+{
+    lv_obj_t *obj = lv_obj_create(parent);
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_pos(obj, x, y);
+    lv_obj_set_size(obj, w, h);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(obj, radius, 0);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    return obj;
+}
+
+static void make_card(lv_obj_t *screen, int index, int x, int y, int w, int h)
+{
+    lv_obj_t *card = surface(screen, x, y, w, h, 0x22252A, w / 12);
+    s_cards[index].card = card;
+    /* A slightly lighter upper half and a fine seam suggest a split flap. */
+    surface(card, 0, 0, w, h / 2, 0x292C32, w / 12);
+    /* Draw at native pixel size so large digits do not require a
+     * transformed text layer in LVGL. */
+    int dw = w * 52 / 100;
+    int dh = h * 64 / 100;
+    int t = dw / 6;
+    if (t < 2) t = 2;
+    int dx = (w - dw) / 2;
+    int dy = (h - dh) / 2;
+    int mid = dh / 2;
+    int side = mid - 2 * t;
+    if (side < 1) side = 1;
+    int rects[7][4] = {
+        {dx+t, dy, dw-2*t, t},
+        {dx+dw-t, dy+t, t, side},
+        {dx+dw-t, dy+mid+t/2, t, side},
+        {dx+t, dy+dh-t, dw-2*t, t},
+        {dx, dy+mid+t/2, t, side},
+        {dx, dy+t, t, side},
+        {dx+t, dy+mid-t/2, dw-2*t, t}
+    };
+    for (int i = 0; i < 7; i++) {
+        s_cards[index].segments[i] = surface(card, rects[i][0], rects[i][1],
+            rects[i][2], rects[i][3], 0xF1EFE9, t / 2);
+        lv_obj_add_flag(s_cards[index].segments[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    surface(card, 0, h / 2, w, h > 200 ? 3 : 2, 0x101216, 0);
 }
 
 static void update_clock(lv_timer_t *timer)
@@ -136,7 +160,7 @@ static void update_clock(lv_timer_t *timer)
                                       "Wi-Fi disconnected";
     if (strcmp(lv_label_get_text(s_status), status) != 0) {
         lv_label_set_text(s_status, status);
-        lv_obj_set_style_text_color(s_status, lv_color_hex(connected ? 0x62F5D1 : 0x94A3B8), 0);
+        lv_obj_set_style_text_color(s_status, lv_color_hex(connected ? 0xA4A7AC : 0x777B83), 0);
     }
 }
 
@@ -152,42 +176,32 @@ void weather_clock_ui_init(void)
 {
     lv_obj_t *screen = lv_scr_act();
     lv_obj_clean(screen);
-    lv_obj_set_style_bg_color(screen, lv_color_hex(0x08141D), 0);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0x101216), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_update_layout(screen);
     int sw = lv_obj_get_width(screen);
     int sh = lv_obj_get_height(screen);
-
-    /* Six digits, two colons and spacing occupy approximately 5.1 heights. */
-    int h = sh * 52 / 100;
-    if (h > sw * 100 / 510) h = sw * 100 / 510;
-    int w = h * 60 / 100;
-    int gap = h * 5 / 100;
-    int colon = h * 16 / 100;
-    int total = 6*w + 4*gap + 2*colon;
-    int x = (sw-total)/2;
-    int y = (sh-h)/2 - sh/20;
-    for (int i = 0; i < 6; i++) {
-        make_digit(screen, i, x, y, w, h);
-        x += w;
-        if (i == 1 || i == 3) {
-            int dot = h / 12;
-            block(screen, x+(colon-dot)/2, y+h*30/100, dot, dot);
-            block(screen, x+(colon-dot)/2, y+h*63/100, dot, dot);
-            /* Colon dots use the active color. */
-            lv_obj_t *last = lv_obj_get_child(screen, -1);
-            lv_obj_set_style_bg_color(last, lv_color_hex(0x62F5D1), 0);
-            last = lv_obj_get_child(screen, -2);
-            lv_obj_set_style_bg_color(last, lv_color_hex(0x62F5D1), 0);
-            x += colon;
-        } else if (i < 5) {
-            x += gap;
-        }
+    int w = sw * 12 / 100;
+    int h = w * 14 / 10;
+    if (h > sh * 55 / 100) {
+        h = sh * 55 / 100;
+        w = h * 10 / 14;
     }
-    s_date = make_label(screen, &lv_font_montserrat_24, 0xC3D4DF);
-    lv_obj_align(s_date, LV_ALIGN_CENTER, 0, y+h+sh/10-sh/2);
-    s_status = make_label(screen, &lv_font_montserrat_16, 0x94A3B8);
-    lv_obj_align(s_status, LV_ALIGN_BOTTOM_MID, 0, -sh/20);
+    int gap = w / 10;
+    int group_gap = w / 3;
+    int total = 6 * w + 3 * gap + 2 * group_gap;
+    int x = (sw - total) / 2;
+    int y = (sh - h) / 2 - sh / 18;
+    for (int i = 0; i < 6; i++) {
+        make_card(screen, i, x, y, w, h);
+        x += w;
+        if (i == 1 || i == 3) x += group_gap;
+        else if (i < 5) x += gap;
+    }
+    s_date = make_label(screen, &lv_font_montserrat_24, 0xB0B1B5);
+    lv_obj_align(s_date, LV_ALIGN_CENTER, 0, y + h + sh / 12 - sh / 2);
+    s_status = make_label(screen, &lv_font_montserrat_16, 0x777B83);
+    lv_obj_align(s_status, LV_ALIGN_BOTTOM_MID, 0, -sh / 20);
     update_clock(NULL);
     lv_timer_create(update_clock, 250, NULL);
 }
