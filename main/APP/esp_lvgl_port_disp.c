@@ -35,7 +35,10 @@ typedef struct {
     uint32_t                  trans_size;       /* 单次传输的最大大小 */
     SemaphoreHandle_t         trans_sem;        /* 空闲传输互斥锁 */
     ppa_client_handle_t       ppa_srm;           /* PPA旋转客户端 */
-    void                      *ppa_out_buf;      /* PPA旋转输出帧缓冲 */
+    void                      *ppa_out_buf;      /* 当前 PPA 输出目标，属于面板 */
+    void                      *panel_fb[2];       /* DSI owns these frame buffers */
+    unsigned                   next_fb;
+    bool                       owns_draw_buf;
     uint32_t                  ppa_out_size;     /* PPA输出缓冲区字节数 */
     uint32_t                  ppa_in_w;         /* LVGL逻辑画布宽度 */
     uint32_t                  ppa_in_h;         /* LVGL逻辑画布高度 */
@@ -119,12 +122,17 @@ static esp_err_t lvgl_port_ppa_rotate_init(lvgl_port_display_ctx_t *disp_ctx, co
     const ppa_client_config_t ppa_cfg = { .oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1 };
 
     ESP_RETURN_ON_ERROR(ppa_register_client(&ppa_cfg, &disp_ctx->ppa_srm), TAG, "PPA client register failed");
-    disp_ctx->ppa_out_buf = heap_caps_aligned_alloc(64, out_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (disp_ctx->ppa_out_buf == NULL) {
+    esp_err_t err = esp_lcd_dpi_panel_get_frame_buffer(disp_ctx->panel_handle, 2,
+                                                      &disp_ctx->panel_fb[0],
+                                                      &disp_ctx->panel_fb[1]);
+    if (err != ESP_OK) {
         ppa_unregister_client(disp_ctx->ppa_srm);
         disp_ctx->ppa_srm = NULL;
-        return ESP_ERR_NO_MEM;
+        return err;
     }
+    /* The panel starts with framebuffer 0. Rotate into the other buffer first. */
+    disp_ctx->next_fb = 1;
+    disp_ctx->ppa_out_buf = disp_ctx->panel_fb[1];
     disp_ctx->ppa_out_size = out_size;
     disp_ctx->ppa_in_w = disp_cfg->hres;
     disp_ctx->ppa_in_h = disp_cfg->vres;
@@ -272,7 +280,6 @@ esp_err_t lvgl_port_remove_disp(lv_disp_t *disp)
         vSemaphoreDelete(disp_ctx->trans_sem);
     }
     if (disp_ctx->ppa_srm) { ppa_unregister_client(disp_ctx->ppa_srm); }
-    if (disp_ctx->ppa_out_buf) { heap_caps_free(disp_ctx->ppa_out_buf); }
 
     /* 调用LVGL函数移除显示器 */
     lv_disp_remove(disp);
@@ -281,12 +288,12 @@ esp_err_t lvgl_port_remove_disp(lv_disp_t *disp)
     if (disp_drv)
     {
         /* 释放绘制缓冲区的内存 */
-        if (disp_drv->draw_buf && disp_drv->draw_buf->buf1)
+        if (disp_ctx->owns_draw_buf && disp_drv->draw_buf && disp_drv->draw_buf->buf1)
         {
             free(disp_drv->draw_buf->buf1);
             disp_drv->draw_buf->buf1 = NULL;
         }
-        if (disp_drv->draw_buf && disp_drv->draw_buf->buf2)
+        if (disp_ctx->owns_draw_buf && disp_drv->draw_buf && disp_drv->draw_buf->buf2)
         {
             free(disp_drv->draw_buf->buf2);
             disp_drv->draw_buf->buf2 = NULL;
@@ -397,7 +404,16 @@ static lv_disp_t *lvgl_port_add_disp_priv(const lvgl_port_display_cfg_t *disp_cf
     {
         buffer_size = disp_cfg->hres * disp_cfg->vres; /* 计算全屏缓冲区大小 */
 #if LVGL_PORT_HANDLE_FLUSH_READY
-        if (disp_cfg->io_handle != NULL)                /* 如果是MIPI屏幕 */
+        if (disp_cfg->io_handle != NULL && disp_cfg->hres == 1920 && disp_cfg->vres == 1080)
+        {
+            /* LVGL draws into its own logical landscape buffer. The two panel
+             * buffers remain in physical orientation and are used only by PPA. */
+            buf1 = heap_caps_aligned_alloc(64, buffer_size * sizeof(lv_color_t),
+                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            ESP_GOTO_ON_FALSE(buf1, ESP_ERR_NO_MEM, err, TAG, "No memory for logical draw buffer");
+            disp_ctx->owns_draw_buf = true;
+        }
+        else if (disp_cfg->io_handle != NULL)                /* 如果是MIPI屏幕 */
         {
             ESP_GOTO_ON_ERROR(esp_lcd_dpi_panel_get_frame_buffer(disp_cfg->panel_handle, 2, (void *)&buf1, (void *)&buf2), err, TAG, "Get RGB buffers failed"); /* 获取RGB缓冲区 */
         }
@@ -438,6 +454,7 @@ static lv_disp_t *lvgl_port_add_disp_priv(const lvgl_port_display_cfg_t *disp_cf
         }
 
         /* 分配LVGL绘图缓冲区 */
+        disp_ctx->owns_draw_buf = true;
         buf1 = heap_caps_malloc(buffer_size * sizeof(lv_color_t), buff_caps);
         ESP_GOTO_ON_FALSE(buf1, ESP_ERR_NO_MEM, err, TAG, "Not enough memory for LVGL buffer (buf1) allocation!"); /* 缓冲区分配失败则跳转到错误处理 */
         
@@ -502,11 +519,11 @@ static lv_disp_t *lvgl_port_add_disp_priv(const lvgl_port_display_cfg_t *disp_cf
 err:
     if (ret != ESP_OK)  /* 如果发生错误 */
     {
-        if (buf1)       /* 释放第一个缓冲区 */
+        if (buf1 && disp_ctx && disp_ctx->owns_draw_buf)       /* 释放第一个缓冲区 */
         {
             free(buf1);
         }
-        if (buf2)       /* 释放第二个缓冲区 */
+        if (buf2 && disp_ctx && disp_ctx->owns_draw_buf)       /* 释放第二个缓冲区 */
         {
             free(buf2);
         }
@@ -736,9 +753,22 @@ static void lvgl_port_flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, 
             {
                 /* PPA路径：LVGL以横屏逻辑画布绘制，硬件旋转后输出到竖屏DSI面板 */
                 if (disp_ctx->ppa_srm != NULL && drv->full_refresh) {
+                    disp_ctx->ppa_out_buf = disp_ctx->panel_fb[disp_ctx->next_fb];
                     esp_err_t ppa_ret = lvgl_port_ppa_rotate_frame(disp_ctx, color_map);
                     if (ppa_ret != ESP_OK) { ESP_LOGE(TAG, "PPA rotate failed: %s", esp_err_to_name(ppa_ret)); lv_disp_flush_ready(drv); return; }
-                    esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, 0, 0, disp_ctx->ppa_in_h, disp_ctx->ppa_in_w, disp_ctx->ppa_out_buf);
+                    /* Discard old refresh notifications before submitting. */
+                    xSemaphoreTake(disp_ctx->trans_sem, 0);
+                    esp_err_t draw_ret = esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, 0, 0,
+                        disp_ctx->ppa_in_h, disp_ctx->ppa_in_w, disp_ctx->ppa_out_buf);
+                    if (draw_ret != ESP_OK) {
+                        ESP_LOGE(TAG, "DSI submit failed: %s", esp_err_to_name(draw_ret));
+                        lv_disp_flush_ready(drv);
+                        return;
+                    }
+                    xSemaphoreTake(disp_ctx->trans_sem, portMAX_DELAY);
+                    disp_ctx->next_fb ^= 1;
+                    lv_disp_flush_ready(drv);
+                    return;
                 } else {
                     esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, x_start, y_start, x_end + 1, y_end + 1, color_map);
                 }
