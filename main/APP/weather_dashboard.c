@@ -10,7 +10,7 @@ extern const lv_font_t weather_font_112;
 typedef enum { SKY_WAIT, SKY_CLEAR, SKY_CLOUD, SKY_RAIN, SKY_STORM, SKY_FOG, SKY_SNOW, SKY_NIGHT } sky_t;
 
 static struct {
-    lv_obj_t *page, *hero, *scene, *status, *temperature, *condition, *range;
+    lv_obj_t *page, *hero, *scene, *status, *temperature, *unit, *condition, *range;
     lv_obj_t *values[3], *status_dot;
     sky_t sky;
     unsigned frame;
@@ -56,6 +56,12 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, 
 static void set_text(lv_obj_t *obj, const char *text)
 {
     if (strcmp(lv_label_get_text(obj), text)) lv_label_set_text(obj, text);
+}
+
+static void position_temperature_unit(void)
+{
+    lv_obj_update_layout(s.temperature);
+    lv_obj_align_to(s.unit, s.temperature, LV_ALIGN_OUT_RIGHT_TOP, 8, 4);
 }
 
 typedef struct { lv_area_t area; int w, h; lv_draw_ctx_t *ctx; } art_t;
@@ -258,8 +264,26 @@ void weather_dashboard_init(lv_obj_t *page, int w, int h)
     lv_obj_t *caption = label(s.hero, &weather_font_32, 0xB5CBE1, "当前温度");
     lv_obj_set_pos(caption, tx, hero_h * 8 / 100);
     const lv_font_t *temp_font = h >= 700 ? &weather_font_112 : &weather_font_48;
-    s.temperature = label(s.hero, temp_font, 0xFFFFFF, "--°C");
+    s.temperature = label(s.hero, temp_font, 0xFFFFFF, "--");
     lv_obj_set_pos(s.temperature, tx, hero_h * 21 / 100);
+    s.unit = lv_obj_create(s.hero);
+    lv_obj_remove_style_all(s.unit);
+    lv_obj_set_size(s.unit, h >= 700 ? 76 : 48, h >= 700 ? 60 : 36);
+    lv_obj_clear_flag(s.unit, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    /* Render the degree mark as a ring, independent of font coverage. */
+    int degree_size = h >= 700 ? 16 : 10;
+    lv_obj_t *degree = lv_obj_create(s.unit);
+    lv_obj_remove_style_all(degree);
+    lv_obj_set_size(degree, degree_size, degree_size);
+    lv_obj_set_pos(degree, 0, h >= 700 ? 8 : 5);
+    lv_obj_set_style_radius(degree, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(degree, h >= 700 ? 3 : 2, 0);
+    lv_obj_set_style_border_color(degree, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(degree, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(degree, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *celsius = label(s.unit, h >= 700 ? &weather_font_48 : &weather_font_32, 0xFFFFFF, "C");
+    lv_obj_set_pos(celsius, degree_size + 3, 0);
+    position_temperature_unit();
     s.condition = label(s.hero, &weather_font_48, 0xE0EDFA, "--");
     lv_obj_set_pos(s.condition, tx, hero_h * (h >= 700 ? 57 : 47) / 100);
     s.range = label(s.hero, &weather_font_32, 0xAFC5DB, "最高 --°   最低 --°");
@@ -317,8 +341,11 @@ void weather_dashboard_update(const shenzhen_weather_t *weather, bool connected)
         lv_obj_invalidate(s.scene);
     }
     if (!weather->valid) return;
-    snprintf(text, sizeof(text), "%d°C", rounded(weather->temperature));
-    set_text(s.temperature, text);
+    snprintf(text, sizeof(text), "%d", rounded(weather->temperature));
+    if (strcmp(lv_label_get_text(s.temperature), text) != 0) {
+        set_text(s.temperature, text);
+        position_temperature_unit();
+    }
     set_text(s.condition, condition(weather->weather_code));
     snprintf(text, sizeof(text), "最高 %d°   最低 %d°", rounded(weather->high), rounded(weather->low));
     set_text(s.range, text);
