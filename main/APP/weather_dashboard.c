@@ -1,4 +1,5 @@
 #include "weather_dashboard.h"
+#include "clock_settings.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -10,7 +11,7 @@ extern const lv_font_t weather_font_112;
 typedef enum { SKY_WAIT, SKY_CLEAR, SKY_CLOUD, SKY_RAIN, SKY_STORM, SKY_FOG, SKY_SNOW, SKY_NIGHT } sky_t;
 
 static struct {
-    lv_obj_t *page, *hero, *scene, *status, *temperature, *unit, *condition, *range;
+    lv_obj_t *page, *title, *hero, *scene, *status, *temperature, *unit, *condition, *range;
     lv_obj_t *values[3], *status_dot;
     sky_t sky;
     unsigned frame;
@@ -208,7 +209,7 @@ static sky_t choose_sky(int code)
     return SKY_CLOUD;
 }
 
-static const char *condition(int code)
+const char *weather_condition(int code)
 {
     if (code == 0) return "晴";
     if (code == 1) return "晴间少云";
@@ -241,9 +242,11 @@ void weather_dashboard_init(lv_obj_t *page, int w, int h)
     s.page = page;
     s.sky = SKY_WAIT;
     int margin = w * 4 / 100, inner = w - 2 * margin;
-    lv_obj_t *title = label(page, h >= 700 ? &weather_font_48 : &weather_font_32, 0xF1F6FF, "深圳天气");
-    lv_obj_set_pos(title, margin, h * 2 / 100);
-    lv_obj_t *eyebrow = label(page, &lv_font_montserrat_16, 0x8299B6, "SHENZHEN  /  LIVE WEATHER");
+    char title_text[32];
+    snprintf(title_text, sizeof(title_text), "%s天气", clock_city_get(clock_settings_get().city)->name);
+    s.title = label(page, h >= 700 ? &weather_font_48 : &weather_font_32, 0xF1F6FF, title_text);
+    lv_obj_set_pos(s.title, margin, h * 2 / 100);
+    lv_obj_t *eyebrow = label(page, &lv_font_montserrat_16, 0x8299B6, "CURRENT  /  LIVE WEATHER");
     lv_obj_set_pos(eyebrow, margin, h * 2 / 100 + (h >= 700 ? 58 : 38));
     s.status = label(page, &weather_font_32, 0xA6B9D0, "网络未连接");
     lv_obj_align(s.status, LV_ALIGN_TOP_RIGHT, -margin, h * 4 / 100);
@@ -306,9 +309,7 @@ void weather_dashboard_init(lv_obj_t *page, int w, int h)
     }
     lv_obj_t *source = label(page, &lv_font_montserrat_16, 0x8299B6, "OPEN-METEO");
     lv_obj_align(source, LV_ALIGN_BOTTOM_LEFT, margin, -h * 3 / 100);
-    panel(page, w / 2 - 20, h - h * 3 / 100 - 10, 10, 10, 0x52637C, LV_RADIUS_CIRCLE);
-    panel(page, w / 2 - 3, h - h * 3 / 100 - 10, 27, 10, 0x83CFFF, LV_RADIUS_CIRCLE);
-    lv_obj_t *hint = label(page, &weather_font_32, 0x8299B6, "右滑返回时钟");
+    lv_obj_t *hint = label(page, &weather_font_32, 0x8299B6, "左右滑动切换");
     lv_obj_align(hint, LV_ALIGN_BOTTOM_RIGHT, -margin, -h * 3 / 100);
     lv_timer_create(animate_scene, 250, NULL);
 }
@@ -318,6 +319,16 @@ static int rounded(float value) { return (int)(value + (value < 0 ? -0.5f : 0.5f
 void weather_dashboard_update(const shenzhen_weather_t *weather, bool connected)
 {
     char text[80], stamp[12] = "--:--";
+    char title[32];
+    snprintf(title, sizeof(title), "%s天气", clock_city_get(clock_settings_get().city)->name);
+    set_text(s.title, title);
+    if (!weather->valid) {
+        set_text(s.temperature, "--");
+        position_temperature_unit();
+        set_text(s.condition, "--");
+        set_text(s.range, "最高 --°   最低 --°");
+        for (int i = 0; i < 3; i++) set_text(s.values[i], "--");
+    }
     if (weather->valid) {
         struct tm local;
         if (localtime_r(&weather->updated_at, &local)) strftime(stamp, sizeof(stamp), "%H:%M", &local);
@@ -346,7 +357,7 @@ void weather_dashboard_update(const shenzhen_weather_t *weather, bool connected)
         set_text(s.temperature, text);
         position_temperature_unit();
     }
-    set_text(s.condition, condition(weather->weather_code));
+    set_text(s.condition, weather_condition(weather->weather_code));
     snprintf(text, sizeof(text), "最高 %d°   最低 %d°", rounded(weather->high), rounded(weather->low));
     set_text(s.range, text);
     snprintf(text, sizeof(text), "%d°C", rounded(weather->apparent_temperature));

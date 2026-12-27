@@ -1,4 +1,6 @@
 #include "weather_clock.h"
+#include "clock_settings.h"
+#include "desktop_tools.h"
 #include "shenzhen_weather.h"
 #include "weather_dashboard.h"
 #include "lvgl.h"
@@ -24,6 +26,8 @@ static EventGroupHandle_t s_events;
 extern const lv_font_t clock_digits_font;
 extern const lv_font_t weather_font_32;
 static lv_obj_t *s_pairs[3];
+static lv_obj_t *s_cards[3];
+static lv_obj_t *s_hour_unit;
 static lv_obj_t *s_status;
 static lv_obj_t *s_date;
 static int s_previous[3] = {-1, -1, -1};
@@ -122,6 +126,7 @@ static void update_weather(lv_timer_t *timer)
     shenzhen_weather_get(&weather);
     bool connected = s_events && (xEventGroupGetBits(s_events) & CONNECTED_BIT);
     weather_dashboard_update(&weather, connected);
+    desktop_tools_weather_update(&weather);
 }
 
 static void update_clock(lv_timer_t *timer)
@@ -133,7 +138,12 @@ static void update_clock(lv_timer_t *timer)
     int values[3] = {-1, -1, -1};
     char date[64] = "Waiting for network time";
     if (valid) {
-        values[0] = local.tm_hour;
+        clock_settings_t cfg = clock_settings_get();
+        values[0] = cfg.use_24_hour ? local.tm_hour : (local.tm_hour % 12 ? local.tm_hour % 12 : 12);
+        if (s_hour_unit) {
+            const char *unit = cfg.use_24_hour ? "HH" : local.tm_hour < 12 ? "AM" : "PM";
+            if (strcmp(lv_label_get_text(s_hour_unit), unit)) lv_label_set_text(s_hour_unit, unit);
+        }
         values[1] = local.tm_min;
         values[2] = local.tm_sec;
         strftime(date, sizeof(date), "%Y-%m-%d   %A", &local);
@@ -157,6 +167,18 @@ static void update_clock(lv_timer_t *timer)
     if (strcmp(lv_label_get_text(s_status), status) != 0) lv_label_set_text(s_status, status);
 }
 
+void clock_ui_apply_settings(void)
+{
+    for (int i = 0; i < 3; i++) {
+        if (s_cards[i]) {
+            lv_obj_set_style_border_width(s_cards[i], 2, 0);
+            lv_obj_set_style_border_color(s_cards[i], lv_color_hex(desktop_theme_color()), 0);
+        }
+        s_previous[i] = -1;
+    }
+    if (s_date) update_clock(NULL);
+}
+
 void weather_clock_ui_init(void)
 {
     lv_obj_t *screen = lv_scr_act();
@@ -175,9 +197,15 @@ void weather_clock_ui_init(void)
     lv_obj_set_size(pages, LV_PCT(100), LV_PCT(100));
     lv_obj_set_scrollbar_mode(pages, LV_SCROLLBAR_MODE_OFF);
     lv_obj_t *clock_page = lv_tileview_add_tile(pages, 0, 0, LV_DIR_RIGHT);
-    lv_obj_t *weather_page = lv_tileview_add_tile(pages, 1, 0, LV_DIR_LEFT);
+    lv_obj_t *weather_page = lv_tileview_add_tile(pages, 1, 0, LV_DIR_HOR);
+    lv_obj_t *forecast_page = lv_tileview_add_tile(pages, 2, 0, LV_DIR_HOR);
+    lv_obj_t *focus_page = lv_tileview_add_tile(pages, 3, 0, LV_DIR_HOR);
+    lv_obj_t *settings_page = lv_tileview_add_tile(pages, 4, 0, LV_DIR_LEFT);
     style_page(weather_page);
     style_page(clock_page);
+    style_page(forecast_page);
+    style_page(focus_page);
+    style_page(settings_page);
     weather_dashboard_init(weather_page, sw, sh);
     update_weather(NULL);
     lv_timer_create(update_weather, 1000, NULL);
@@ -196,22 +224,25 @@ void weather_clock_ui_init(void)
     const char *units[3] = {"HH", "MM", "SS"};
     for (int i = 0; i < 3; i++) {
         lv_obj_t *card = surface(clock_page, margin + i * (w + gap), y, w, h, 0x222222, 22);
+        s_cards[i] = card;
         s_pairs[i] = make_label(card, &clock_digits_font, 0xFAFAFA);
         lv_label_set_text(s_pairs[i], "00");
         lv_obj_center(s_pairs[i]);
         lv_obj_t *unit = make_label(card, &lv_font_montserrat_24, 0xAAAAAA);
+        if (i == 0) s_hour_unit = unit;
         lv_label_set_text(unit, units[i]);
         lv_obj_set_pos(unit, 20, 16);
         /* The hinge is drawn last, across the digits as in a flip display. */
         surface(card, 0, h / 2, w, 5, 0x090909, 0);
     }
     lv_obj_t *hint = make_label(clock_page, &weather_font_32, 0x777777);
-    lv_label_set_text(hint, "左滑查看天气");
+    lv_label_set_text(hint, "左滑切换页面");
     lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, margin, -sh / 25);
     s_status = make_label(clock_page, &lv_font_montserrat_16, 0x777777);
     lv_label_set_text(s_status, "Wi-Fi disconnected");
     lv_obj_align(s_status, LV_ALIGN_BOTTOM_RIGHT, -margin, -sh / 25);
-    update_clock(NULL);
+    desktop_tools_init(forecast_page, focus_page, settings_page, sw, sh);
+    clock_ui_apply_settings();
     lv_timer_create(update_clock, 250, NULL);
 }
 
