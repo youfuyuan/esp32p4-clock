@@ -255,9 +255,6 @@ void lvgl_demo(void)
     lv_port_disp_init();    /* lvgl显示接口初始化,放在lv_init()的后面 */
     lv_port_indev_init();   /* lvgl输入接口初始化,放在lv_init()的后面 */
 
-    //lv_display_set_rotation(display, LV_DISPLAY_ROTATION_90);
-
-
     /* 锁定互斥锁，因为LVGL API不是线程安全的 */
     if (lvgl_port_lock(0))
     {
