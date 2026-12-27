@@ -4,4 +4,6 @@ idf_component_register(
         "APP"    
     INCLUDE_DIRS 
         "."
-        "APP")
+        "APP"
+    PRIV_REQUIRES BSP freertos esp_timer nvs_flash esp_event esp_netif esp_wifi
+                  lwip esp_lcd driver esp_driver_ppa esp_http_client esp-tls mbedtls)
