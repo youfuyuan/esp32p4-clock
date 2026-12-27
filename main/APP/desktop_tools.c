@@ -1,6 +1,7 @@
 #include "desktop_tools.h"
 #include "clock_settings.h"
 #include "weather_dashboard.h"
+#include "wifi_ui.h"
 #include "esp_timer.h"
 #include <stdio.h>
 #include <string.h>
@@ -151,6 +152,12 @@ static void settings_clicked(lv_event_t *event)
     clock_ui_apply_settings();
 }
 
+static void open_wifi_preview(lv_event_t *event)
+{
+    (void)event;
+    wifi_ui_open();
+}
+
 static void settings_init(lv_obj_t *page)
 {
     page_header(page, "设置中心", "SETTINGS  /  TAP A VALUE TO CHANGE");
@@ -174,6 +181,12 @@ static void settings_init(lv_obj_t *page)
                               bw, bh, "", settings_clicked, (void *)(intptr_t)i);
         s_values[i] = lv_obj_get_child(s_buttons[i], 0);
     }
+    lv_obj_t *wifi_row = box(body, 0, SETTINGS_ROWS * row_h, width - 8, row_h - 5, 0x1B2638, 14);
+    lv_obj_t *wifi_name = text(wifi_row, s_font, 0xD9E7F4, "Wi-Fi 设置");
+    lv_obj_align(wifi_name, LV_ALIGN_LEFT_MID, width * 3 / 100, 0);
+    int bw = width * 29 / 100, bh = (row_h - 5) * 82 / 100;
+    button(wifi_row, width - 8 - bw - width * 2 / 100, (row_h - 5 - bh) / 2,
+           bw, bh, "打开", open_wifi_preview, NULL);
     settings_labels();
 }
 

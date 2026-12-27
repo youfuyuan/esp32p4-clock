@@ -1,4 +1,5 @@
 idf_component_register(
+    # APP includes the desktop pages and Wi-Fi interface preview.
     SRC_DIRS 
         "."
         "APP"    
