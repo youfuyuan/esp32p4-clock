@@ -2,26 +2,21 @@
 #include "lvgl.h"
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 extern const lv_font_t weather_font_32;
 extern const lv_font_t weather_font_48;
 
-/* Preview data only. No network operations are performed by this module. */
-static const struct {
-    const char *name;
-    int strength;
-    bool locked;
-} examples[] = {
-    {"Home WiFi", 4, true},
-    {"Studio", 3, true},
-    {"Guest WiFi", 2, false},
-};
+/* This module only renders the data supplied by the application. */
+#define WIFI_UI_MAX_NETWORKS 32
+static wifi_ui_network_t s_networks[WIFI_UI_MAX_NETWORKS];
+static size_t s_network_count;
 
 static lv_obj_t *s_root, *s_password, *s_feedback, *s_visibility;
 static const lv_font_t *s_font;
 static int s_width, s_height, s_margin, s_unit;
-static unsigned s_selected;
-static bool s_visible;
+static wifi_ui_network_t s_current;
+static bool s_visible, s_list_page;
 
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h,
                        uint32_t color, int radius)
@@ -71,6 +66,7 @@ static void close_ui(lv_event_t *event)
     lv_obj_t *root = s_root;
     s_root = NULL;
     s_password = s_feedback = s_visibility = NULL;
+    s_list_page = false;
     if (root) lv_obj_del(root);
 }
 
@@ -92,7 +88,7 @@ static void toggle_visibility(lv_event_t *event)
 static void preview_connect(lv_event_t *event)
 {
     (void)event;
-    if (examples[s_selected].locked && !lv_textarea_get_text(s_password)[0]) {
+    if (s_current.secured && !lv_textarea_get_text(s_password)[0]) {
         lv_label_set_text(s_feedback, "请先输入密码");
     } else {
         lv_label_set_text(s_feedback, "界面演示，尚未连接");
@@ -115,10 +111,11 @@ static void show_keyboard(lv_event_t *event)
 static void show_password(void)
 {
     lv_obj_clean(s_root);
+    s_list_page = false;
     s_visible = false;
     int bar_h = s_unit * 2;
     action(s_root, s_margin, s_margin, s_unit * 3, bar_h, "返回", false, back_to_list, NULL);
-    lv_obj_t *title = label(s_root, examples[s_selected].name, 0xF1F6FF);
+    lv_obj_t *title = label(s_root, s_current.name, 0xF1F6FF);
     lv_obj_set_pos(title, s_margin + s_unit * 3 + s_margin, s_margin + s_unit / 3);
 
     int field_y = s_margin + bar_h + s_unit / 2;
@@ -162,19 +159,22 @@ static void show_password(void)
 
 static void select_network(lv_event_t *event)
 {
-    s_selected = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    size_t index = (size_t)(uintptr_t)lv_event_get_user_data(event);
+    if (index >= s_network_count) return;
+    s_current = s_networks[index];
     show_password();
 }
 
-static void refresh_examples(lv_event_t *event)
+static void refresh_list(lv_event_t *event)
 {
     (void)event;
-    lv_label_set_text(s_feedback, "示例列表已刷新");
+    show_list();
 }
 
 static void show_list(void)
 {
     lv_obj_clean(s_root);
+    s_list_page = true;
     s_password = s_visibility = NULL;
     int bar_h = s_unit * 2;
     action(s_root, s_margin, s_margin, s_unit * 3, bar_h, "返回", false, close_ui, NULL);
@@ -184,31 +184,56 @@ static void show_list(void)
     lv_obj_t *heading = label(s_root, "可用网络", 0x91A6BE);
     lv_obj_set_pos(heading, s_margin, heading_y + s_unit / 3);
     action(s_root, s_width - s_margin - s_unit * 3, heading_y,
-           s_unit * 3, bar_h, "刷新", true, refresh_examples, NULL);
+           s_unit * 3, bar_h, "刷新", true, refresh_list, NULL);
     int row_y = heading_y + bar_h + s_unit / 3;
     int row_h = s_unit * 2;
-    for (unsigned i = 0; i < sizeof(examples) / sizeof(examples[0]); i++) {
-        lv_obj_t *row = lv_btn_create(s_root);
-        lv_obj_set_pos(row, s_margin, row_y + (int)i * (row_h + s_unit / 4));
-        lv_obj_set_size(row, s_width - 2 * s_margin, row_h);
+    if (!s_network_count) {
+        s_feedback = label(s_root, "暂无网络", 0x91A6BE);
+        lv_obj_set_pos(s_feedback, s_margin, row_y + s_unit / 2);
+        return;
+    }
+    lv_obj_t *list = lv_obj_create(s_root);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, s_margin, row_y);
+    lv_obj_set_size(list, s_width - 2 * s_margin, s_height - row_y - s_margin);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
+    for (size_t i = 0; i < s_network_count; i++) {
+        lv_obj_t *row = lv_btn_create(list);
+        lv_obj_set_pos(row, 0, (int)i * (row_h + s_unit / 4));
+        lv_obj_set_size(row, s_width - 2 * s_margin - 8, row_h);
         lv_obj_set_style_bg_color(row, lv_color_hex(0x1B2638), 0);
         lv_obj_set_style_bg_color(row, lv_color_hex(0x30435A), LV_STATE_PRESSED);
         lv_obj_set_style_radius(row, s_unit / 4, 0);
         lv_obj_set_style_shadow_width(row, 0, 0);
         lv_obj_set_style_pad_all(row, 0, 0);
         lv_obj_add_event_cb(row, select_network, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        int dbm = s_networks[i].signal_dbm;
+        int strength = dbm >= -55 ? 4 : dbm >= -65 ? 3 : dbm >= -75 ? 2 : 1;
         for (int j = 0; j < 4; j++) {
             int height = s_unit * (j + 2) / 9;
             panel(row, s_unit / 2 + j * s_unit / 5, row_h / 2 + s_unit / 3 - height,
-                  s_unit / 7, height, j < examples[i].strength ? 0x22C7C1 : 0x405971, 2);
+                  s_unit / 7, height, j < strength ? 0x22C7C1 : 0x405971, 2);
         }
-        lv_obj_t *name = label(row, examples[i].name, 0xF1F6FF);
+        lv_obj_t *name = label(row, s_networks[i].name, 0xF1F6FF);
+        lv_obj_set_width(name, s_width - 2 * s_margin - 8 - s_unit * 5);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
         lv_obj_align(name, LV_ALIGN_LEFT_MID, s_unit * 3 / 2, 0);
-        lv_obj_t *type = label(row, examples[i].locked ? "加密" : "开放", 0x91A6BE);
+        lv_obj_t *type = label(row, s_networks[i].secured ? "加密" : "开放", 0x91A6BE);
         lv_obj_align(type, LV_ALIGN_RIGHT_MID, -s_unit / 2, 0);
     }
-    s_feedback = label(s_root, "示例网络列表", 0x91A6BE);
-    lv_obj_set_pos(s_feedback, s_margin, row_y + 3 * (row_h + s_unit / 4));
+}
+
+void wifi_ui_set_networks(const wifi_ui_network_t *networks, size_t count)
+{
+    s_network_count = networks ? (count < WIFI_UI_MAX_NETWORKS ? count : WIFI_UI_MAX_NETWORKS) : 0;
+    for (size_t i = 0; i < s_network_count; i++) {
+        s_networks[i] = networks[i];
+        s_networks[i].name[sizeof(s_networks[i].name) - 1] = '\0';
+        if (!s_networks[i].name[0]) strcpy(s_networks[i].name, "未命名网络");
+    }
+    if (s_root && s_list_page) show_list();
 }
 
 void wifi_ui_open(void)
