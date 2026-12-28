@@ -7,6 +7,7 @@
 #include "lvgl_demo.h"
 #include "weather_clock.h"
 #include "clock_settings.h"
+#include "wifi_connect.h"
 
 void app_main(void)
 {
@@ -20,6 +21,7 @@ void app_main(void)
     }
     
     clock_settings_init();
+    ESP_ERROR_CHECK(wifi_connect_init());
     //led_init();                 /* LED初始化 */
     //lcd_init();                 /* LCD屏初始化 */
 

@@ -35,3 +35,8 @@ void wifi_ui_set_status(uint32_t request_id, wifi_ui_status_t status, const char
 
 /* Open the Wi-Fi interface preview from the settings page. Call under the LVGL lock. */
 void wifi_ui_open(void);
+
+/* Show the startup page until the application reports success. Call UI APIs
+ * from the LVGL thread or while holding the LVGL lock. */
+void wifi_ui_open_boot(void);
+void wifi_ui_set_boot_status(wifi_ui_status_t status, const char *message);

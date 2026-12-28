@@ -20,6 +20,9 @@ static const lv_font_t *s_font;
 static int s_width, s_height, s_margin, s_unit;
 static wifi_ui_network_t s_current;
 static bool s_visible, s_list_page;
+static bool s_boot_mode, s_boot_ready;
+static lv_obj_t *s_boot_label;
+static char s_boot_message[128] = "请选择网络以继续";
 static wifi_ui_submit_cb_t s_submit_cb;
 static void *s_submit_data;
 static uint32_t s_next_request, s_active_request;
@@ -96,6 +99,8 @@ static void close_ui(lv_event_t *event)
     s_root = NULL;
     s_password = s_feedback = s_visibility = NULL;
     s_submit = NULL;
+    s_boot_label = NULL;
+    s_boot_mode = false;
     s_active_request = 0;
     s_list_page = false;
     if (root) lv_obj_del(root);
@@ -105,6 +110,25 @@ static void back_to_list(lv_event_t *event)
 {
     (void)event;
     show_list();
+}
+
+static void forget_credentials(lv_event_t *event)
+{
+    (void)event;
+    char saved_ssid[33] = {0};
+    char saved_password[65] = {0};
+    esp_err_t err = wifi_credentials_load(saved_ssid, sizeof(saved_ssid),
+                                          saved_password, sizeof(saved_password));
+    bool matches = err == ESP_OK && strcmp(saved_ssid, s_current.name) == 0;
+    if (matches) err = wifi_credentials_delete();
+    else err = ESP_ERR_NOT_FOUND;
+
+    if (s_feedback) {
+        lv_label_set_text(s_feedback, err == ESP_OK ? "已删除保存的凭据" : "没有保存该网络的凭据");
+        lv_obj_set_style_text_color(s_feedback,
+            lv_color_hex(err == ESP_OK ? 0x62DDB2 : 0xFF8585), 0);
+    }
+    for (size_t i = 0; i < sizeof(saved_password); i++) saved_password[i] = '\0';
 }
 
 static void toggle_visibility(lv_event_t *event)
@@ -128,6 +152,11 @@ void wifi_ui_set_status(uint32_t request_id, wifi_ui_status_t status, const char
     const char *defaults[] = {"等待输入", "正在连接", "连接成功", "连接失败，请重试"};
     const uint32_t colors[] = {0x91A6BE, 0x22C7C1, 0x62DDB2, 0xFF8585};
     if ((unsigned)status > WIFI_UI_ERROR) return;
+    if (status == WIFI_UI_SUCCESS && s_boot_mode) {
+        s_boot_ready = true;
+        close_ui(NULL);
+        return;
+    }
     lv_label_set_text(s_feedback, message ? message : defaults[status]);
     lv_obj_set_style_text_color(s_feedback, lv_color_hex(colors[status]), 0);
     if (status == WIFI_UI_WORKING || status == WIFI_UI_SUCCESS)
@@ -235,6 +264,7 @@ static void show_keyboard(lv_event_t *event)
 static void show_password(void)
 {
     lv_obj_clean(s_root);
+    s_boot_label = NULL;
     s_list_page = false;
     s_active_request = 0;
     s_visible = false;
@@ -259,6 +289,14 @@ static void show_password(void)
     lv_obj_set_style_text_font(s_password, s_font, 0);
     lv_obj_set_style_bg_color(s_password, lv_color_hex(0x1B2638), 0);
     lv_obj_set_style_text_color(s_password, lv_color_hex(0xF1F6FF), 0);
+    char saved_ssid[33] = {0};
+    char saved_password[65] = {0};
+    if (wifi_credentials_load(saved_ssid, sizeof(saved_ssid),
+                              saved_password, sizeof(saved_password)) == ESP_OK &&
+        strcmp(saved_ssid, s_current.name) == 0) {
+        lv_textarea_set_text(s_password, saved_password);
+    }
+    for (size_t i = 0; i < sizeof(saved_password); i++) saved_password[i] = '\0';
     lv_obj_t *visibility = action(s_root, s_width - s_margin - s_unit * 5 / 2,
         field_y, s_unit * 5 / 2, bar_h, "显示", false, toggle_visibility, NULL);
     s_visibility = lv_obj_get_child(visibility, 0);
@@ -270,13 +308,15 @@ static void show_password(void)
     int keyboard_y = s_height * 50 / 100;
     int keyboard_h = s_height * 47 / 100;
     int button_y = s_height * 37 / 100;
+    action(s_root, s_margin, button_y, s_unit * 3, bar_h,
+           "忘记", false, forget_credentials, NULL);
     s_submit = action(s_root, s_width - s_margin - s_unit * 3, button_y,
            s_unit * 3, bar_h, "连接", true, submit_password, NULL);
     s_feedback = label(s_root, s_current.secured ? "请输入密码" : "无需密码", 0x91A6BE);
-    lv_obj_set_width(s_feedback, s_width - 2 * s_margin - s_unit * 4);
+    lv_obj_set_width(s_feedback, s_width - 2 * s_margin - s_unit * 7);
     lv_obj_set_height(s_feedback, bar_h);
     lv_label_set_long_mode(s_feedback, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(s_feedback, s_margin, button_y + bar_h / 5);
+    lv_obj_set_pos(s_feedback, s_margin + s_unit * 3 + s_unit / 4, button_y + bar_h / 5);
     lv_obj_t *keyboard = lv_btnmatrix_create(s_root);
     lv_obj_set_pos(keyboard, s_margin, keyboard_y);
     lv_obj_set_size(keyboard, s_width - 2 * s_margin, keyboard_h);
@@ -315,20 +355,40 @@ static void refresh_list(lv_event_t *event)
 static void show_list(void)
 {
     lv_obj_clean(s_root);
+    s_boot_label = NULL;
     s_list_page = true;
     s_active_request = 0;
     s_submit = s_feedback = NULL;
     s_password = s_visibility = NULL;
-    int bar_h = s_unit * 2;
-    action(s_root, s_margin, s_margin, s_unit * 3, bar_h, "返回", false, close_ui, NULL);
-    lv_obj_t *title = label(s_root, "Wi-Fi 设置", 0xF1F6FF);
-    lv_obj_set_pos(title, s_margin + s_unit * 3 + s_margin, s_margin + s_unit / 3);
-    int heading_y = s_margin + bar_h + s_unit / 2;
-    lv_obj_t *heading = label(s_root, "可用网络", 0x91A6BE);
-    lv_obj_set_pos(heading, s_margin, heading_y + s_unit / 3);
-    action(s_root, s_width - s_margin - s_unit * 3, heading_y,
-           s_unit * 3, bar_h, "刷新", true, refresh_list, NULL);
-    int row_y = heading_y + bar_h + s_unit / 3;
+    int row_y;
+    if (s_boot_mode) {
+        panel(s_root, s_margin, s_height * 3 / 100, s_unit, 5, 0x22C7C1, 2);
+        lv_obj_t *brand = lv_label_create(s_root);
+        lv_obj_set_style_text_font(brand, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(brand, lv_color_hex(0x91A6BE), 0);
+        lv_label_set_text(brand, "DESKTOP CLOCK");
+        lv_obj_set_pos(brand, s_margin + s_unit * 2, s_height * 3 / 100);
+        lv_obj_t *title = label(s_root, "连接 Wi-Fi", 0xF1F6FF);
+        lv_obj_set_pos(title, s_margin, s_height * 8 / 100);
+        s_boot_label = label(s_root, s_boot_message, 0x62DDB2);
+        lv_obj_set_width(s_boot_label, s_width - 2 * s_margin);
+        lv_label_set_long_mode(s_boot_label, LV_LABEL_LONG_DOT);
+        lv_obj_set_pos(s_boot_label, s_margin, s_height * 18 / 100);
+        lv_obj_t *heading = label(s_root, "可用网络", 0x91A6BE);
+        lv_obj_set_pos(heading, s_margin, s_height * 27 / 100);
+        row_y = s_height * 35 / 100;
+    } else {
+        int bar_h = s_unit * 2;
+        action(s_root, s_margin, s_margin, s_unit * 3, bar_h, "返回", false, close_ui, NULL);
+        lv_obj_t *title = label(s_root, "Wi-Fi 设置", 0xF1F6FF);
+        lv_obj_set_pos(title, s_margin + s_unit * 3 + s_margin, s_margin + s_unit / 3);
+        int heading_y = s_margin + bar_h + s_unit / 2;
+        lv_obj_t *heading = label(s_root, "可用网络", 0x91A6BE);
+        lv_obj_set_pos(heading, s_margin, heading_y + s_unit / 3);
+        action(s_root, s_width - s_margin - s_unit * 3, heading_y,
+               s_unit * 3, bar_h, "刷新", true, refresh_list, NULL);
+        row_y = heading_y + bar_h + s_unit / 3;
+    }
     int row_h = s_unit * 2;
     if (!s_network_count) {
         s_feedback = label(s_root, "暂无网络", 0x91A6BE);
@@ -377,6 +437,43 @@ void wifi_ui_set_networks(const wifi_ui_network_t *networks, size_t count)
         if (!s_networks[i].name[0]) strcpy(s_networks[i].name, "未命名网络");
     }
     if (s_root && s_list_page) show_list();
+}
+
+void wifi_ui_set_boot_status(wifi_ui_status_t status, const char *message)
+{
+    if ((unsigned)status > WIFI_UI_ERROR) return;
+    if (status == WIFI_UI_SUCCESS) {
+        s_boot_ready = true;
+        if (s_boot_mode && s_root) close_ui(NULL);
+        return;
+    }
+    s_boot_ready = false;
+    const char *defaults[] = {"请选择网络以继续", "正在连接", "连接成功", "连接失败，请重试"};
+    const char *value = message ? message : defaults[status];
+    strncpy(s_boot_message, value, sizeof(s_boot_message) - 1);
+    s_boot_message[sizeof(s_boot_message) - 1] = '\0';
+    if (s_boot_mode && s_boot_label) {
+        lv_label_set_text(s_boot_label, s_boot_message);
+        lv_obj_set_style_text_color(s_boot_label,
+            lv_color_hex(status == WIFI_UI_ERROR ? 0xFF8585 : 0x62DDB2), 0);
+    }
+}
+
+void wifi_ui_open_boot(void)
+{
+    if (s_boot_ready || s_root) return;
+    lv_obj_t *screen = lv_scr_act();
+    lv_obj_update_layout(screen);
+    s_width = lv_obj_get_width(screen);
+    s_height = lv_obj_get_height(screen);
+    s_font = s_height >= 700 ? &weather_font_48 : &weather_font_32;
+    s_unit = s_height >= 700 ? 64 : 44;
+    s_margin = s_width * 4 / 100;
+    s_boot_mode = true;
+    s_root = panel(lv_layer_top(), 0, 0, s_width, s_height, 0x101827, 0);
+    lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);
+    show_list();
+    start_wifi_scan();
 }
 
 void wifi_ui_open(void)

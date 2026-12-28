@@ -1,10 +1,4 @@
 menu "Smart Weather Clock"
-    config CLOCK_WIFI_SSID
-        string "Wi-Fi SSID (2.4 GHz)"
-        default ""
-    config CLOCK_WIFI_PASSWORD
-        string "Wi-Fi password"
-        default ""
     config CLOCK_WEATHER_REFRESH_MINUTES
         int "Weather refresh interval (minutes)"
         range 5 180

@@ -3,6 +3,9 @@
 #include "desktop_tools.h"
 #include "shenzhen_weather.h"
 #include "weather_dashboard.h"
+#include "wifi_ui.h"
+#include "wifi_connect.h"
+#include "esp_lvgl_port.h"
 #include "lvgl.h"
 #include "esp_log.h"
 #include "esp_event.h"
@@ -31,45 +34,71 @@ static lv_obj_t *s_hour_unit;
 static lv_obj_t *s_status;
 static lv_obj_t *s_date;
 static int s_previous[3] = {-1, -1, -1};
+
+static void wifi_boot_status(wifi_ui_status_t status, const char *message)
+{
+    if (!lvgl_port_lock(1000)) return;
+    wifi_ui_set_boot_status(status, message);
+    lvgl_port_unlock();
+}
+
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(s_events, CONNECTED_BIT);
-        esp_wifi_connect();
+        char ssid[33] = {0};
+        char password[65] = {0};
+        bool has_credentials = wifi_credentials_load(ssid, sizeof(ssid),
+                                                      password, sizeof(password)) == ESP_OK
+                               && ssid[0] != '\0';
+        if (has_credentials) {
+            wifi_boot_status(WIFI_UI_WORKING, "正在重连已保存的网络");
+            esp_wifi_connect();
+        } else {
+            wifi_boot_status(WIFI_UI_IDLE, "请选择网络以继续");
+        }
+        for (size_t i = 0; i < sizeof(password); i++) password[i] = '\0';
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *event = data;
         ESP_LOGI(TAG, "Wi-Fi got IP: " IPSTR, IP2STR(&event->ip_info.ip));
         xEventGroupSetBits(s_events, CONNECTED_BIT);
+        wifi_boot_status(WIFI_UI_SUCCESS, "连接成功");
     }
 }
 
 static void network_task(void *arg)
 {
-    if (strlen(CONFIG_CLOCK_WIFI_SSID) == 0) {
-        ESP_LOGW(TAG, "Set Wi-Fi SSID in menuconfig");
-        vTaskDelete(NULL);
-        return;
+    char ssid[33] = {0};
+    char password[65] = {0};
+    esp_err_t credentials_err = wifi_credentials_load(ssid, sizeof(ssid),
+                                                       password, sizeof(password));
+    bool s_boot_credentials_loaded = credentials_err == ESP_OK && ssid[0] != '\0';
+
+    if (s_boot_credentials_loaded) {
+        wifi_config_t config = {0};
+        size_t ssid_len = strnlen(ssid, sizeof(ssid));
+        size_t password_len = strnlen(password, sizeof(password));
+        memcpy(config.sta.ssid, ssid,
+               ssid_len < sizeof(config.sta.ssid) ? ssid_len : sizeof(config.sta.ssid) - 1);
+        memcpy(config.sta.password, password,
+               password_len < sizeof(config.sta.password) ? password_len : sizeof(config.sta.password) - 1);
+        config.sta.threshold.authmode = WIFI_AUTH_OPEN;
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
     }
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
-    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&init));
+    for (size_t i = 0; i < sizeof(ssid); i++) ssid[i] = '\0';
+    for (size_t i = 0; i < sizeof(password); i++) password[i] = '\0';
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL));
-    wifi_config_t config = {0};
-
-    //memcpy(config.sta.ssid, CONFIG_CLOCK_WIFI_SSID,strnlen(CONFIG_CLOCK_WIFI_SSID, sizeof(config.sta.ssid)));
-    //memcpy(config.sta.password, CONFIG_CLOCK_WIFI_PASSWORD,strnlen(CONFIG_CLOCK_WIFI_PASSWORD, sizeof(config.sta.password)));
-
-    snprintf((char *)config.sta.ssid, sizeof(config.sta.ssid), "%s", CONFIG_CLOCK_WIFI_SSID);
-    snprintf((char *)config.sta.password, sizeof(config.sta.password), "%s", CONFIG_CLOCK_WIFI_PASSWORD);
-
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
+    if (s_boot_credentials_loaded) {
+        wifi_boot_status(WIFI_UI_WORKING, "正在连接已保存的网络");
+    } else {
+        wifi_boot_status(WIFI_UI_IDLE, "请选择网络以继续");
+    }
     ESP_ERROR_CHECK(esp_wifi_start());
+    if (s_boot_credentials_loaded) {
+        ESP_ERROR_CHECK(esp_wifi_connect());
+    }
     xEventGroupWaitBits(s_events, CONNECTED_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
     esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
     esp_sntp_setservername(0, "ntp.aliyun.com");
@@ -244,6 +273,7 @@ void weather_clock_ui_init(void)
     desktop_tools_init(forecast_page, focus_page, settings_page, sw, sh);
     clock_ui_apply_settings();
     lv_timer_create(update_clock, 250, NULL);
+    wifi_ui_open_boot();
 }
 
 esp_err_t weather_clock_start(void)
