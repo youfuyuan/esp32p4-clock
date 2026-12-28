@@ -15,6 +15,19 @@ typedef struct {
  * Passing NULL or zero entries clears the list. */
 void wifi_ui_set_networks(const wifi_ui_network_t *networks, size_t count);
 
+/* Supply saved network names for display. No passwords are needed here. */
+void wifi_ui_set_saved_networks(const char *const *names, size_t count);
+
+/* UI events. Register from the LVGL thread or while holding its lock. */
+typedef void (*wifi_ui_refresh_cb_t)(void *user_data);
+typedef void (*wifi_ui_saved_submit_cb_t)(uint32_t request_id, const char *name, void *user_data);
+typedef void (*wifi_ui_forget_cb_t)(const char *name, void *user_data);
+void wifi_ui_set_refresh_callback(wifi_ui_refresh_cb_t callback, void *user_data);
+void wifi_ui_set_saved_submit_callback(wifi_ui_saved_submit_cb_t callback, void *user_data);
+void wifi_ui_set_forget_callback(wifi_ui_forget_cb_t callback, void *user_data);
+/* Clear the busy indicator when the refresh has finished. Call under the LVGL lock. */
+void wifi_ui_set_refreshing(bool refreshing);
+
 typedef enum {
     WIFI_UI_IDLE,
     WIFI_UI_WORKING,

@@ -14,6 +14,16 @@ extern const lv_font_t weather_font_48;
 #define WIFI_UI_MAX_NETWORKS 32
 static wifi_ui_network_t s_networks[WIFI_UI_MAX_NETWORKS];
 static size_t s_network_count;
+#define WIFI_UI_MAX_SAVED 16
+static char s_saved_names[WIFI_UI_MAX_SAVED][33];
+static size_t s_saved_count;
+typedef struct {
+    wifi_ui_network_t network;
+    bool saved;
+    bool available;
+} wifi_ui_row_t;
+static wifi_ui_row_t s_rows[WIFI_UI_MAX_NETWORKS + WIFI_UI_MAX_SAVED];
+static size_t s_row_count;
 
 static lv_obj_t *s_root, *s_password, *s_feedback, *s_visibility, *s_submit;
 static const lv_font_t *s_font;
@@ -22,6 +32,12 @@ static wifi_ui_network_t s_current;
 static bool s_visible, s_list_page;
 static bool s_boot_mode, s_boot_ready;
 static lv_obj_t *s_boot_label;
+static lv_obj_t *s_refresh_button;
+static bool s_refreshing;
+static wifi_ui_refresh_cb_t s_refresh_cb;
+static wifi_ui_saved_submit_cb_t s_saved_submit_cb;
+static wifi_ui_forget_cb_t s_forget_cb;
+static void *s_refresh_data, *s_saved_submit_data, *s_forget_data;
 static char s_boot_message[128] = "请选择网络以继续";
 static wifi_ui_submit_cb_t s_submit_cb;
 static void *s_submit_data;
@@ -100,6 +116,7 @@ static void close_ui(lv_event_t *event)
     s_password = s_feedback = s_visibility = NULL;
     s_submit = NULL;
     s_boot_label = NULL;
+    s_refresh_button = NULL;
     s_boot_mode = false;
     s_active_request = 0;
     s_list_page = false;
@@ -264,7 +281,7 @@ static void show_keyboard(lv_event_t *event)
 static void show_password(void)
 {
     lv_obj_clean(s_root);
-    s_boot_label = NULL;
+    s_boot_label = s_refresh_button = NULL;
     s_list_page = false;
     s_active_request = 0;
     s_visible = false;
@@ -336,12 +353,147 @@ static void show_password(void)
     if (!s_current.secured) lv_obj_add_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
 }
 
+static bool row_has_name(const char *name)
+{
+    for (size_t i = 0; i < s_row_count; i++)
+        if (!strcmp(s_rows[i].network.name, name)) return true;
+    return false;
+}
+
+static void make_display_rows(void)
+{
+    s_row_count = 0;
+    for (size_t i = 0; i < s_saved_count; i++) {
+        if (row_has_name(s_saved_names[i])) continue;
+        wifi_ui_row_t *row = &s_rows[s_row_count++];
+        memset(row, 0, sizeof(*row));
+        strcpy(row->network.name, s_saved_names[i]);
+        row->network.secured = true;
+        row->saved = true;
+        for (size_t j = 0; j < s_network_count; j++) {
+            if (!strcmp(s_saved_names[i], s_networks[j].name)) {
+                row->network = s_networks[j];
+                row->available = true;
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < s_network_count; i++) {
+        if (row_has_name(s_networks[i].name)) continue;
+        wifi_ui_row_t *row = &s_rows[s_row_count++];
+        row->network = s_networks[i];
+        row->saved = false;
+        row->available = true;
+    }
+}
+
+static void submit_saved(lv_event_t *event)
+{
+    (void)event;
+    if (!s_saved_submit_cb) return;
+    if (++s_next_request == 0) ++s_next_request;
+    s_active_request = s_next_request;
+    wifi_ui_set_status(s_active_request, WIFI_UI_WORKING, NULL);
+    char name[sizeof(s_current.name)];
+    memcpy(name, s_current.name, sizeof(name));
+    s_saved_submit_cb(s_active_request, name, s_saved_submit_data);
+}
+
+static void edit_saved_password(lv_event_t *event)
+{
+    (void)event;
+    show_password();
+}
+
+static void show_saved_network(void);
+
+static void back_to_saved(lv_event_t *event)
+{
+    (void)event;
+    show_saved_network();
+}
+
+static void confirm_forget(lv_event_t *event)
+{
+    (void)event;
+    if (!s_forget_cb) return;
+    char name[sizeof(s_current.name)];
+    memcpy(name, s_current.name, sizeof(name));
+    s_forget_cb(name, s_forget_data);
+    if (s_root && !s_list_page) show_list();
+}
+
+static void show_forget_confirmation(lv_event_t *event)
+{
+    (void)event;
+    lv_obj_clean(s_root);
+    s_submit = s_feedback = NULL;
+    s_active_request = 0;
+    int bar_h = s_height * 10 / 100;
+    lv_obj_t *title = label(s_root, "忽略此网络？", 0xF1F6FF);
+    lv_obj_set_pos(title, s_margin, s_height * 10 / 100);
+    lv_obj_t *name = label(s_root, s_current.name, 0x91A6BE);
+    lv_obj_set_width(name, s_width - 2 * s_margin);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(name, s_margin, s_height * 21 / 100);
+    action(s_root, s_margin, s_height * 35 / 100, s_unit * 4, bar_h, "取消", false, back_to_saved, NULL);
+    action(s_root, s_margin + s_unit * 4 + s_unit / 2, s_height * 35 / 100,
+           s_unit * 4, bar_h, "确认忽略", true, confirm_forget, NULL);
+}
+
+static void show_saved_network(void)
+{
+    lv_obj_clean(s_root);
+    s_boot_label = s_refresh_button = NULL;
+    s_list_page = false;
+    s_active_request = 0;
+    s_password = s_visibility = NULL;
+    int bar_h = s_height * 10 / 100;
+    action(s_root, s_margin, s_height * 3 / 100, s_unit * 3, bar_h, "返回", false, back_to_list, NULL);
+    lv_obj_t *title = label(s_root, s_current.name, 0xF1F6FF);
+    lv_obj_set_width(title, s_width - 2 * s_margin - s_unit * 4);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(title, s_margin + s_unit * 3 + s_unit / 2, s_height * 5 / 100);
+    lv_obj_t *note = label(s_root, "已保存的网络", 0x91A6BE);
+    lv_obj_set_pos(note, s_margin, s_height * 19 / 100);
+    s_submit = action(s_root, s_width - s_margin - s_unit * 3, s_height * 32 / 100,
+                      s_unit * 3, bar_h, "连接", true, submit_saved, NULL);
+    s_feedback = label(s_root, "使用已保存的网络", 0x91A6BE);
+    lv_obj_set_width(s_feedback, s_width - 2 * s_margin - s_unit * 4);
+    lv_label_set_long_mode(s_feedback, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(s_feedback, s_margin, s_height * 34 / 100);
+    if (s_current.secured) {
+        action(s_root, s_margin, s_height * 50 / 100, s_unit * 5, bar_h,
+               "重新输入密码", false, edit_saved_password, NULL);
+    }
+    if (s_forget_cb) {
+        action(s_root, s_margin, s_height * 64 / 100, s_unit * 5, bar_h,
+               "忽略此网络", false, show_forget_confirmation, NULL);
+    }
+}
+
 static void select_network(lv_event_t *event)
 {
     size_t index = (size_t)(uintptr_t)lv_event_get_user_data(event);
-    if (index >= s_network_count) return;
-    s_current = s_networks[index];
+    if (index >= s_row_count) return;
+    s_current = s_rows[index].network;
+    if (s_rows[index].saved && s_saved_submit_cb) {
+        show_saved_network();
+        return;
+    }
     show_password();
+}
+
+static void request_refresh(lv_event_t *event)
+{
+    (void)event;
+    if (s_refreshing) return;
+    if (!s_refresh_cb) {
+        wifi_ui_set_boot_status(WIFI_UI_ERROR, "尚未设置刷新处理");
+        return;
+    }
+    wifi_ui_set_refreshing(true);
+    s_refresh_cb(s_refresh_data);
 }
 
 static void refresh_list(lv_event_t *event)
@@ -355,11 +507,12 @@ static void refresh_list(lv_event_t *event)
 static void show_list(void)
 {
     lv_obj_clean(s_root);
-    s_boot_label = NULL;
+    s_boot_label = s_refresh_button = NULL;
     s_list_page = true;
     s_active_request = 0;
     s_submit = s_feedback = NULL;
     s_password = s_visibility = NULL;
+    make_display_rows();
     int row_y;
     if (s_boot_mode) {
         panel(s_root, s_margin, s_height * 3 / 100, s_unit, 5, 0x22C7C1, 2);
@@ -370,12 +523,15 @@ static void show_list(void)
         lv_obj_set_pos(brand, s_margin + s_unit * 2, s_height * 3 / 100);
         lv_obj_t *title = label(s_root, "连接 Wi-Fi", 0xF1F6FF);
         lv_obj_set_pos(title, s_margin, s_height * 8 / 100);
-        s_boot_label = label(s_root, s_boot_message, 0x62DDB2);
+        s_boot_label = label(s_root, s_refreshing ? "正在刷新" : s_boot_message, 0x62DDB2);
         lv_obj_set_width(s_boot_label, s_width - 2 * s_margin);
         lv_label_set_long_mode(s_boot_label, LV_LABEL_LONG_DOT);
         lv_obj_set_pos(s_boot_label, s_margin, s_height * 18 / 100);
-        lv_obj_t *heading = label(s_root, "可用网络", 0x91A6BE);
+        lv_obj_t *heading = label(s_root, "已保存与可用网络", 0x91A6BE);
         lv_obj_set_pos(heading, s_margin, s_height * 27 / 100);
+        s_refresh_button = action(s_root, s_width - s_margin - s_unit * 3, s_height * 25 / 100,
+                                  s_unit * 3, s_height * 9 / 100, "刷新", true, request_refresh, NULL);
+        if (s_refreshing) lv_obj_add_state(s_refresh_button, LV_STATE_DISABLED);
         row_y = s_height * 35 / 100;
     } else {
         int bar_h = s_unit * 2;
@@ -390,7 +546,7 @@ static void show_list(void)
         row_y = heading_y + bar_h + s_unit / 3;
     }
     int row_h = s_unit * 2;
-    if (!s_network_count) {
+    if (!s_row_count) {
         s_feedback = label(s_root, "暂无网络", 0x91A6BE);
         lv_obj_set_pos(s_feedback, s_margin, row_y + s_unit / 2);
         return;
@@ -402,7 +558,7 @@ static void show_list(void)
     lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
-    for (size_t i = 0; i < s_network_count; i++) {
+    for (size_t i = 0; i < s_row_count; i++) {
         lv_obj_t *row = lv_btn_create(list);
         lv_obj_set_pos(row, 0, (int)i * (row_h + s_unit / 4));
         lv_obj_set_size(row, s_width - 2 * s_margin - 8, row_h);
@@ -412,18 +568,21 @@ static void show_list(void)
         lv_obj_set_style_shadow_width(row, 0, 0);
         lv_obj_set_style_pad_all(row, 0, 0);
         lv_obj_add_event_cb(row, select_network, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
-        int dbm = s_networks[i].signal_dbm;
-        int strength = dbm >= -55 ? 4 : dbm >= -65 ? 3 : dbm >= -75 ? 2 : 1;
+        int dbm = s_rows[i].network.signal_dbm;
+        int strength = !s_rows[i].available ? 0 : dbm >= -55 ? 4 : dbm >= -65 ? 3 : dbm >= -75 ? 2 : 1;
         for (int j = 0; j < 4; j++) {
             int height = s_unit * (j + 2) / 9;
             panel(row, s_unit / 2 + j * s_unit / 5, row_h / 2 + s_unit / 3 - height,
                   s_unit / 7, height, j < strength ? 0x22C7C1 : 0x405971, 2);
         }
-        lv_obj_t *name = label(row, s_networks[i].name, 0xF1F6FF);
-        lv_obj_set_width(name, s_width - 2 * s_margin - 8 - s_unit * 5);
+        lv_obj_t *name = label(row, s_rows[i].network.name, 0xF1F6FF);
+        lv_obj_set_width(name, s_width - 2 * s_margin - 8 - s_unit * (s_rows[i].saved ? 7 : 5));
         lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
         lv_obj_align(name, LV_ALIGN_LEFT_MID, s_unit * 3 / 2, 0);
-        lv_obj_t *type = label(row, s_networks[i].secured ? "加密" : "开放", 0x91A6BE);
+        const char *badge = s_rows[i].saved
+            ? (s_rows[i].available ? "已保存" : "已保存 / 未发现")
+            : (s_rows[i].network.secured ? "加密" : "开放");
+        lv_obj_t *type = label(row, badge, s_rows[i].saved ? 0x62DDB2 : 0x91A6BE);
         lv_obj_align(type, LV_ALIGN_RIGHT_MID, -s_unit / 2, 0);
     }
 }
@@ -437,6 +596,46 @@ void wifi_ui_set_networks(const wifi_ui_network_t *networks, size_t count)
         if (!s_networks[i].name[0]) strcpy(s_networks[i].name, "未命名网络");
     }
     if (s_root && s_list_page) show_list();
+}
+
+void wifi_ui_set_saved_networks(const char *const *names, size_t count)
+{
+    s_saved_count = 0;
+    if (names) {
+        for (size_t i = 0; i < count && s_saved_count < WIFI_UI_MAX_SAVED; i++) {
+            if (!names[i] || !names[i][0] || strlen(names[i]) > 32) continue;
+            strcpy(s_saved_names[s_saved_count++], names[i]);
+        }
+    }
+    if (s_root && s_list_page) show_list();
+}
+
+void wifi_ui_set_refresh_callback(wifi_ui_refresh_cb_t callback, void *user_data)
+{
+    s_refresh_cb = callback;
+    s_refresh_data = user_data;
+}
+
+void wifi_ui_set_saved_submit_callback(wifi_ui_saved_submit_cb_t callback, void *user_data)
+{
+    s_saved_submit_cb = callback;
+    s_saved_submit_data = user_data;
+}
+
+void wifi_ui_set_forget_callback(wifi_ui_forget_cb_t callback, void *user_data)
+{
+    s_forget_cb = callback;
+    s_forget_data = user_data;
+}
+
+void wifi_ui_set_refreshing(bool refreshing)
+{
+    s_refreshing = refreshing;
+    if (s_refresh_button) {
+        if (refreshing) lv_obj_add_state(s_refresh_button, LV_STATE_DISABLED);
+        else lv_obj_clear_state(s_refresh_button, LV_STATE_DISABLED);
+    }
+    if (s_boot_label) lv_label_set_text(s_boot_label, refreshing ? "正在刷新" : s_boot_message);
 }
 
 void wifi_ui_set_boot_status(wifi_ui_status_t status, const char *message)
