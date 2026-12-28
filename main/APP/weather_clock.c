@@ -51,7 +51,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         bool has_credentials = wifi_credentials_load(ssid, sizeof(ssid),
                                                       password, sizeof(password)) == ESP_OK
                                && ssid[0] != '\0';
-        if (has_credentials) {
+        if (has_credentials && !wifi_scan_in_progress()) {
             wifi_boot_status(WIFI_UI_WORKING, "正在重连已保存的网络");
             esp_wifi_connect();
         } else {
@@ -74,31 +74,74 @@ static void network_task(void *arg)
                                                        password, sizeof(password));
     bool s_boot_credentials_loaded = credentials_err == ESP_OK && ssid[0] != '\0';
 
-    if (s_boot_credentials_loaded) {
-        wifi_config_t config = {0};
-        size_t ssid_len = strnlen(ssid, sizeof(ssid));
-        size_t password_len = strnlen(password, sizeof(password));
-        memcpy(config.sta.ssid, ssid,
-               ssid_len < sizeof(config.sta.ssid) ? ssid_len : sizeof(config.sta.ssid) - 1);
-        memcpy(config.sta.password, password,
-               password_len < sizeof(config.sta.password) ? password_len : sizeof(config.sta.password) - 1);
-        config.sta.threshold.authmode = WIFI_AUTH_OPEN;
-        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
+    if (wifi_operation_lock(pdMS_TO_TICKS(30000))) {
+        esp_err_t wifi_ret = ESP_OK;
+        if (s_boot_credentials_loaded) {
+            wifi_config_t config = {0};
+            size_t ssid_len = strnlen(ssid, sizeof(ssid));
+            size_t password_len = strnlen(password, sizeof(password));
+            memcpy(config.sta.ssid, ssid,
+                   ssid_len < sizeof(config.sta.ssid) ? ssid_len : sizeof(config.sta.ssid) - 1);
+            memcpy(config.sta.password, password,
+                   password_len < sizeof(config.sta.password) ? password_len : sizeof(config.sta.password) - 1);
+            config.sta.threshold.authmode = WIFI_AUTH_OPEN;
+            esp_wifi_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(300));
+            wifi_ret = esp_wifi_set_config(WIFI_IF_STA, &config);
+            if (wifi_ret != ESP_OK) {
+                ESP_LOGE(TAG, "设置Wi-Fi配置失败: %s", esp_err_to_name(wifi_ret));
+            }
+        }
+        if (wifi_ret == ESP_OK) {
+            wifi_ret = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
+            if (wifi_ret != ESP_OK) {
+                ESP_LOGE(TAG, "注册WIFI事件失败: %s", esp_err_to_name(wifi_ret));
+            }
+        }
+        if (wifi_ret == ESP_OK) {
+            wifi_ret = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
+            if (wifi_ret != ESP_OK) {
+                ESP_LOGE(TAG, "注册IP事件失败: %s", esp_err_to_name(wifi_ret));
+            }
+        }
+        if (wifi_ret == ESP_OK) {
+            wifi_ret = esp_wifi_set_mode(WIFI_MODE_STA);
+            if (wifi_ret != ESP_OK) {
+                ESP_LOGE(TAG, "设置STA模式失败: %s", esp_err_to_name(wifi_ret));
+            }
+        }
+        if (wifi_ret == ESP_OK) {
+            if (s_boot_credentials_loaded) {
+                wifi_boot_status(WIFI_UI_WORKING, "正在连接已保存的网络");
+            } else {
+                wifi_boot_status(WIFI_UI_IDLE, "请选择网络以继续");
+            }
+            wifi_ret = esp_wifi_start();
+            if (wifi_ret != ESP_OK && wifi_ret != ESP_ERR_WIFI_CONN) {
+                ESP_LOGE(TAG, "启动WIFI失败: %s", esp_err_to_name(wifi_ret));
+            }
+        }
+        if (wifi_ret == ESP_OK || wifi_ret == ESP_ERR_WIFI_CONN) {
+            if (s_boot_credentials_loaded) {
+                wifi_ret = esp_wifi_connect();
+                if (wifi_ret == ESP_ERR_WIFI_CONN) {
+                    ESP_LOGW(TAG, "WIFI状态忙，正在重置连接状态");
+                    esp_wifi_disconnect();
+                    vTaskDelay(pdMS_TO_TICKS(300));
+                    wifi_ret = esp_wifi_connect();
+                }
+                if (wifi_ret != ESP_OK) {
+                    ESP_LOGE(TAG, "发起WIFI连接失败: %s", esp_err_to_name(wifi_ret));
+                    wifi_boot_status(WIFI_UI_ERROR, "无法连接已保存的网络");
+                }
+            }
+        }
+        wifi_operation_unlock();
+    } else {
+        ESP_LOGE(TAG, "等待Wi-Fi操作锁超时");
     }
     for (size_t i = 0; i < sizeof(ssid); i++) ssid[i] = '\0';
     for (size_t i = 0; i < sizeof(password); i++) password[i] = '\0';
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL));
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    if (s_boot_credentials_loaded) {
-        wifi_boot_status(WIFI_UI_WORKING, "正在连接已保存的网络");
-    } else {
-        wifi_boot_status(WIFI_UI_IDLE, "请选择网络以继续");
-    }
-    ESP_ERROR_CHECK(esp_wifi_start());
-    if (s_boot_credentials_loaded) {
-        ESP_ERROR_CHECK(esp_wifi_connect());
-    }
     xEventGroupWaitBits(s_events, CONNECTED_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
     esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
     esp_sntp_setservername(0, "ntp.aliyun.com");

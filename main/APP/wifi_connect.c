@@ -27,6 +27,8 @@ static EventGroupHandle_t s_wifi_event_group;
 static esp_event_handler_instance_t s_scan_handler;
 static bool s_wifi_initialized;
 static esp_netif_t *s_wifi_netif;
+static SemaphoreHandle_t s_wifi_operation_mutex;
+static volatile bool s_wifi_scan_active;
 static void wifi_ui_submit(uint32_t request_id,
                            const char *name,
                            const char *password,
@@ -56,6 +58,11 @@ static void wifi_connect_event_handler(void *arg,
 
 esp_err_t wifi_connect_init(void)
 {
+    if (!s_wifi_operation_mutex) {
+        s_wifi_operation_mutex = xSemaphoreCreateMutex();
+        if (!s_wifi_operation_mutex) return ESP_ERR_NO_MEM;
+    }
+
     esp_err_t ret = esp_netif_init();
     if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) return ret;
 
@@ -75,6 +82,22 @@ esp_err_t wifi_connect_init(void)
     }
     wifi_ui_set_submit_callback(wifi_ui_submit, NULL);
     return ESP_OK;
+}
+
+bool wifi_operation_lock(TickType_t timeout)
+{
+    if (!s_wifi_operation_mutex) return false;
+    return xSemaphoreTake(s_wifi_operation_mutex, timeout) == pdTRUE;
+}
+
+void wifi_operation_unlock(void)
+{
+    if (s_wifi_operation_mutex) xSemaphoreGive(s_wifi_operation_mutex);
+}
+
+bool wifi_scan_in_progress(void)
+{
+    return s_wifi_scan_active;
 }
 
 static esp_err_t wifi_status_update(uint32_t request_id,
@@ -313,6 +336,11 @@ esp_err_t wifi_scan(void)
         ESP_LOGE(TAG, "Wi-Fi初始化失败: %s", esp_err_to_name(ret));
         return ret;
     }
+    if (!wifi_operation_lock(pdMS_TO_TICKS(30000))) {
+        ESP_LOGW(TAG, "等待Wi-Fi状态机超时");
+        return ESP_ERR_TIMEOUT;
+    }
+    s_wifi_scan_active = true;
 
     /* 初始化ap_info数组 */
     memset(ap_info, 0, sizeof(ap_info));
@@ -322,6 +350,8 @@ esp_err_t wifi_scan(void)
     if (s_wifi_event_group == NULL) 
 	{
         ESP_LOGE(TAG, "创建事件组失败");
+        s_wifi_scan_active = false;
+        wifi_operation_unlock();
         return ESP_FAIL;
     }
 
@@ -335,14 +365,29 @@ esp_err_t wifi_scan(void)
         ESP_LOGE(TAG, "注册WiFi扫描事件失败: %s", esp_err_to_name(ret));
         vEventGroupDelete(s_wifi_event_group);
         s_wifi_event_group = NULL;
+        s_wifi_scan_active = false;
+        wifi_operation_unlock();
         return ret;
     }
 
+    /* 结束当前连接尝试后再扫描，避免 STA 正在连接时触发 ESP_ERR_WIFI_STATE。 */
+    esp_wifi_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(300));
+
     /* 设置WIFI为STA模式 */
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ret = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "设置STA模式失败: %s", esp_err_to_name(ret));
+        goto scan_failed;
+    }
 
     /* 启动WIFI */
-    ESP_ERROR_CHECK(esp_wifi_start());
+    ret = esp_wifi_start();
+    if (ret != ESP_OK && ret != ESP_ERR_WIFI_CONN) {
+        ESP_LOGW(TAG, "启动WIFI状态: %s", esp_err_to_name(ret));
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+    vTaskDelay(pdMS_TO_TICKS(300));
 
     /* 开始扫描附近的WIFI */
     while (retry_count < MAX_RETRY_COUNT) 
@@ -350,12 +395,13 @@ esp_err_t wifi_scan(void)
         ESP_LOGI(TAG, "开始WiFi扫描，尝试 %d/%d", retry_count + 1, MAX_RETRY_COUNT);
         
         xEventGroupClearBits(s_wifi_event_group, WIFI_SCAN_DONE_BIT);
-        ret = esp_wifi_scan_start(NULL, true);
+        ret = esp_wifi_scan_start(NULL, false);
         if (ret != ESP_OK) 
 		{
             ESP_LOGE(TAG, "扫描启动失败: %s", esp_err_to_name(ret));
             retry_count++;
-            vTaskDelay(pdMS_TO_TICKS(1000));
+            if (ret == ESP_ERR_WIFI_STATE) esp_wifi_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
 
@@ -388,7 +434,7 @@ esp_err_t wifi_scan(void)
         s_wifi_event_group = NULL;
         esp_event_handler_instance_unregister(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, s_scan_handler);
         s_scan_handler = NULL;
-        return ESP_FAIL;
+        goto scan_failed;
     }
 
     /* 获取扫描结果数量 */
@@ -408,6 +454,8 @@ esp_err_t wifi_scan(void)
         s_wifi_event_group = NULL;
         esp_event_handler_instance_unregister(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, s_scan_handler);
         s_scan_handler = NULL;
+        s_wifi_scan_active = false;
+        wifi_operation_unlock();
         return ret;
     }
     
@@ -456,5 +504,29 @@ esp_err_t wifi_scan(void)
     esp_event_handler_instance_unregister(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, s_scan_handler);
     s_scan_handler = NULL;
 
+    char ssid[33] = {0};
+    char password[65] = {0};
+    if (wifi_credentials_load(ssid, sizeof(ssid),
+                              password, sizeof(password)) == ESP_OK &&
+        ssid[0] != '\0') {
+        esp_wifi_connect();
+    }
+    for (size_t i = 0; i < sizeof(ssid); i++) ssid[i] = '\0';
+    for (size_t i = 0; i < sizeof(password); i++) password[i] = '\0';
+    s_wifi_scan_active = false;
+    wifi_operation_unlock();
     return ESP_OK;
+
+scan_failed:
+    if (s_wifi_event_group) {
+        vEventGroupDelete(s_wifi_event_group);
+        s_wifi_event_group = NULL;
+    }
+    if (s_scan_handler) {
+        esp_event_handler_instance_unregister(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, s_scan_handler);
+        s_scan_handler = NULL;
+    }
+    s_wifi_scan_active = false;
+    wifi_operation_unlock();
+    return ESP_FAIL;
 }
