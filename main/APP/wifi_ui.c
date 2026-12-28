@@ -1,5 +1,6 @@
 #include "wifi_ui.h"
 #include "wifi_connect.h"
+#include "esp_lvgl_port.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
@@ -44,10 +45,38 @@ static void *s_submit_data;
 static uint32_t s_next_request, s_active_request;
 static TaskHandle_t s_wifi_scan_task;
 
+static void refresh_saved_networks(void)
+{
+    char ssid[33] = {0};
+    char password[65] = {0};
+    const char *names[1];
+    size_t count = 0;
+
+    if (wifi_credentials_load(ssid, sizeof(ssid),
+                              password, sizeof(password)) == ESP_OK &&
+        ssid[0] != '\0') {
+        names[0] = ssid;
+        count = 1;
+    }
+
+    bool list_page = s_list_page;
+    s_list_page = false;
+    wifi_ui_set_saved_networks(names, count);
+    s_list_page = list_page;
+    for (size_t i = 0; i < sizeof(password); i++) password[i] = '\0';
+}
+
 static void wifi_scan_task(void *arg)
 {
     (void)arg;
-    wifi_scan();
+    esp_err_t err = wifi_scan();
+    if (lvgl_port_lock(1000)) {
+        wifi_ui_set_refreshing(false);
+        if (err != ESP_OK && s_boot_mode) {
+            wifi_ui_set_boot_status(WIFI_UI_ERROR, "刷新失败，请重试");
+        }
+        lvgl_port_unlock();
+    }
     s_wifi_scan_task = NULL;
     vTaskDelete(NULL);
 }
@@ -488,12 +517,13 @@ static void request_refresh(lv_event_t *event)
 {
     (void)event;
     if (s_refreshing) return;
-    if (!s_refresh_cb) {
-        wifi_ui_set_boot_status(WIFI_UI_ERROR, "尚未设置刷新处理");
-        return;
-    }
     wifi_ui_set_refreshing(true);
-    s_refresh_cb(s_refresh_data);
+    wifi_ui_set_networks(NULL, 0);
+    if (s_refresh_cb) {
+        s_refresh_cb(s_refresh_data);
+    } else {
+        start_wifi_scan();
+    }
 }
 
 static void refresh_list(lv_event_t *event)
@@ -501,6 +531,7 @@ static void refresh_list(lv_event_t *event)
     (void)event;
     wifi_ui_set_networks(NULL, 0);
     show_list();
+    wifi_ui_set_refreshing(true);
     start_wifi_scan();
 }
 
@@ -512,6 +543,7 @@ static void show_list(void)
     s_active_request = 0;
     s_submit = s_feedback = NULL;
     s_password = s_visibility = NULL;
+    refresh_saved_networks();
     make_display_rows();
     int row_y;
     if (s_boot_mode) {
