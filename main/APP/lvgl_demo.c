@@ -101,8 +101,8 @@ lv_disp_t *lv_port_disp_init(void)
                 .swap_bytes = (BSP_LCD_BIGENDIAN ? true : false),
 #endif
                 .sw_rotate = false,                 /* SW旋转不支持避免撕裂 */
-                .full_refresh = (lcddev.width == 1080 && lcddev.height == 1920),
-                .direct_mode = !(lcddev.width == 1080 && lcddev.height == 1920),
+                .full_refresh = false,
+                .direct_mode = true,
             }
         };
 
@@ -169,7 +169,12 @@ lv_indev_t *lv_port_indev_init(void)
     indev_drv.read_cb = touchpad_read;
 
     /* 在LVGL中注册驱动程序，并保存创建的输入设备对象 */
-    return lv_indev_drv_register(&indev_drv);
+    lv_indev_t *indev = lv_indev_drv_register(&indev_drv);
+    if (indev) {
+        /* Sample touch more frequently while keeping display refresh independent. */
+        lv_timer_set_period(indev_drv.read_timer, 20);
+    }
+    return indev;
 }
 
 static void counter_button_event_cb(lv_event_t *e)

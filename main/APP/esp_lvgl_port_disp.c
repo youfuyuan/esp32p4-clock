@@ -38,6 +38,8 @@ typedef struct {
     void                      *ppa_out_buf;      /* 当前 PPA 输出目标，属于面板 */
     void                      *panel_fb[2];       /* DSI owns these frame buffers */
     unsigned                   next_fb;
+    lv_area_t                  pending_area[2];
+    bool                       pending_valid[2];
     bool                       owns_draw_buf;
     uint32_t                  ppa_out_size;     /* PPA输出缓冲区字节数 */
     uint32_t                  ppa_in_w;         /* LVGL逻辑画布宽度 */
@@ -136,19 +138,49 @@ static esp_err_t lvgl_port_ppa_rotate_init(lvgl_port_display_ctx_t *disp_ctx, co
     disp_ctx->ppa_out_size = out_size;
     disp_ctx->ppa_in_w = disp_cfg->hres;
     disp_ctx->ppa_in_h = disp_cfg->vres;
+    /* Each panel buffer must receive a complete first frame. */
+    for (int i = 0; i < 2; i++) {
+        lv_area_set(&disp_ctx->pending_area[i], 0, 0, disp_cfg->hres - 1, disp_cfg->vres - 1);
+        disp_ctx->pending_valid[i] = true;
+    }
     ESP_LOGI(TAG, "PPA 90-degree rotation ready: %lux%lu -> %lux%lu, output=%lu bytes", (unsigned long)disp_ctx->ppa_in_w, (unsigned long)disp_ctx->ppa_in_h, (unsigned long)out_w, (unsigned long)out_h, (unsigned long)out_size);
     return ESP_OK;
 }
 
-static esp_err_t lvgl_port_ppa_rotate_frame(lvgl_port_display_ctx_t *disp_ctx, const void *src)
+static esp_err_t lvgl_port_ppa_rotate_area(lvgl_port_display_ctx_t *disp_ctx, const void *src,
+                                            const lv_area_t *area)
 {
+    /* Expand to small aligned blocks, keeping the rotated rectangle on screen. */
+    uint32_t x1 = (uint32_t)area->x1 & ~7U;
+    uint32_t y1 = (uint32_t)area->y1 & ~7U;
+    uint32_t x2 = ((uint32_t)area->x2 + 8U) & ~7U;
+    uint32_t y2 = ((uint32_t)area->y2 + 8U) & ~7U;
+    if (x2 > disp_ctx->ppa_in_w) x2 = disp_ctx->ppa_in_w;
+    if (y2 > disp_ctx->ppa_in_h) y2 = disp_ctx->ppa_in_h;
     const ppa_srm_oper_config_t ppa_cfg = {
-        .in = { .buffer = src, .pic_w = disp_ctx->ppa_in_w, .pic_h = disp_ctx->ppa_in_h, .block_w = disp_ctx->ppa_in_w, .block_h = disp_ctx->ppa_in_h, .block_offset_x = 0, .block_offset_y = 0, .srm_cm = PPA_SRM_COLOR_MODE_RGB565 },
-        .out = { .buffer = disp_ctx->ppa_out_buf, .buffer_size = disp_ctx->ppa_out_size, .pic_w = disp_ctx->ppa_in_h, .pic_h = disp_ctx->ppa_in_w, .block_offset_x = 0, .block_offset_y = 0, .srm_cm = PPA_SRM_COLOR_MODE_RGB565 },
+        .in = { .buffer = src, .pic_w = disp_ctx->ppa_in_w, .pic_h = disp_ctx->ppa_in_h, .block_w = x2 - x1, .block_h = y2 - y1, .block_offset_x = x1, .block_offset_y = y1, .srm_cm = PPA_SRM_COLOR_MODE_RGB565 },
+        .out = { .buffer = disp_ctx->ppa_out_buf, .buffer_size = disp_ctx->ppa_out_size, .pic_w = disp_ctx->ppa_in_h, .pic_h = disp_ctx->ppa_in_w, .block_offset_x = y1, .block_offset_y = disp_ctx->ppa_in_w - x2, .srm_cm = PPA_SRM_COLOR_MODE_RGB565 },
         .rotation_angle = PPA_SRM_ROTATION_ANGLE_90, .scale_x = 1.0f, .scale_y = 1.0f,
         .mirror_x = false, .mirror_y = false, .rgb_swap = false, .byte_swap = false, .mode = PPA_TRANS_MODE_BLOCKING,
     };
     return ppa_do_scale_rotate_mirror(disp_ctx->ppa_srm, &ppa_cfg);
+}
+
+static void lvgl_port_track_ppa_area(lvgl_port_display_ctx_t *ctx, const lv_area_t *area)
+{
+    /* Each framebuffer accumulates changes made since it was last presented. */
+    for (int i = 0; i < 2; i++) {
+        lv_area_t *pending = &ctx->pending_area[i];
+        if (!ctx->pending_valid[i]) {
+            *pending = *area;
+            ctx->pending_valid[i] = true;
+        } else {
+            if (area->x1 < pending->x1) pending->x1 = area->x1;
+            if (area->y1 < pending->y1) pending->y1 = area->y1;
+            if (area->x2 > pending->x2) pending->x2 = area->x2;
+            if (area->y2 > pending->y2) pending->y2 = area->y2;
+        }
+    }
 }
 
 lv_display_t *lvgl_port_add_disp_dsi(const lvgl_port_display_cfg_t *disp_cfg, const lvgl_port_display_dsi_cfg_t *dsi_cfg)
@@ -745,6 +777,42 @@ static void lvgl_port_flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, 
     /* 如果传输大小为0，则直接绘制 */
     if (disp_ctx->trans_size == 0)
     {
+        if (disp_ctx->ppa_srm && drv->direct_mode)
+        {
+            /* In LVGL 8 direct mode the flush area is the whole draw buffer.
+             * The draw context retains the current invalidated area here. */
+            const lv_area_t *dirty = drv->draw_ctx->clip_area;
+            if (dirty) lvgl_port_track_ppa_area(disp_ctx, dirty);
+            if (lv_disp_flush_is_last(drv))
+            {
+                unsigned fb = disp_ctx->next_fb;
+                disp_ctx->ppa_out_buf = disp_ctx->panel_fb[fb];
+                lv_area_t full;
+                lv_area_set(&full, 0, 0, disp_ctx->ppa_in_w - 1, disp_ctx->ppa_in_h - 1);
+                const lv_area_t *update = disp_ctx->pending_valid[fb] ? &disp_ctx->pending_area[fb] : &full;
+                esp_err_t ret = lvgl_port_ppa_rotate_area(disp_ctx, color_map, update);
+                if (ret != ESP_OK && update != &full) {
+                    ret = lvgl_port_ppa_rotate_area(disp_ctx, color_map, &full);
+                }
+                if (ret == ESP_OK) {
+                    xSemaphoreTake(disp_ctx->trans_sem, 0);
+                    ret = esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, 0, 0,
+                        disp_ctx->ppa_in_h, disp_ctx->ppa_in_w, disp_ctx->ppa_out_buf);
+                    if (ret == ESP_OK) {
+                        xSemaphoreTake(disp_ctx->trans_sem, portMAX_DELAY);
+                        disp_ctx->pending_valid[fb] = false;
+                        disp_ctx->next_fb ^= 1;
+                    }
+                }
+                if (ret != ESP_OK) {
+                    ESP_LOGE(TAG, "Display update failed: %s", esp_err_to_name(ret));
+                    disp_ctx->pending_area[fb] = full;
+                    disp_ctx->pending_valid[fb] = true;
+                }
+            }
+            lv_disp_flush_ready(drv);
+            return;
+        }
         /* 如果显示类型为RGB或DSI，并且支持直接模式或全刷新，则进行绘制 */
         if ((disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_RGB || disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_DSI) && (drv->direct_mode || drv->full_refresh))
         {
@@ -754,7 +822,9 @@ static void lvgl_port_flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, 
                 /* PPA路径：LVGL以横屏逻辑画布绘制，硬件旋转后输出到竖屏DSI面板 */
                 if (disp_ctx->ppa_srm != NULL && drv->full_refresh) {
                     disp_ctx->ppa_out_buf = disp_ctx->panel_fb[disp_ctx->next_fb];
-                    esp_err_t ppa_ret = lvgl_port_ppa_rotate_frame(disp_ctx, color_map);
+                    lv_area_t full;
+                    lv_area_set(&full, 0, 0, disp_ctx->ppa_in_w - 1, disp_ctx->ppa_in_h - 1);
+                    esp_err_t ppa_ret = lvgl_port_ppa_rotate_area(disp_ctx, color_map, &full);
                     if (ppa_ret != ESP_OK) { ESP_LOGE(TAG, "PPA rotate failed: %s", esp_err_to_name(ppa_ret)); lv_disp_flush_ready(drv); return; }
                     /* Discard old refresh notifications before submitting. */
                     xSemaphoreTake(disp_ctx->trans_sem, 0);

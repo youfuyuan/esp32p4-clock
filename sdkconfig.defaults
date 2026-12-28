@@ -29,6 +29,9 @@ CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
 
+# Cache weather illustrations for smooth tile transitions.
+CONFIG_LV_USE_SNAPSHOT=y
+
 # Allocate LVGL objects from the ESP heap for the flip clock.
 CONFIG_LV_MEM_CUSTOM=y
 

@@ -1,5 +1,6 @@
 #include "weather_dashboard.h"
 #include "clock_settings.h"
+#include "esp_heap_caps.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -15,6 +16,10 @@ static struct {
     lv_obj_t *values[3], *status_dot;
     sky_t sky;
     unsigned frame;
+    lv_img_dsc_t images[2];
+    void *image_buf[2];
+    uint32_t image_size;
+    bool capturing, cached;
 } s;
 
 typedef struct {
@@ -115,6 +120,12 @@ static void draw_scene(lv_event_t *event)
     lv_obj_t *obj = lv_event_get_target(event);
     art_t a = {.ctx = lv_event_get_draw_ctx(event)};
     lv_obj_get_coords(obj, &a.area);
+    if (s.cached && !s.capturing) {
+        lv_draw_img_dsc_t image;
+        lv_draw_img_dsc_init(&image);
+        lv_draw_img(a.ctx, &image, &a.area, &s.images[s.frame]);
+        return;
+    }
     a.w = lv_area_get_width(&a.area);
     a.h = lv_area_get_height(&a.area);
     const palette_t *p = &palettes[s.sky];
@@ -151,7 +162,7 @@ static void draw_scene(lv_event_t *event)
     bool cloudy = s.sky == SKY_CLOUD || s.sky == SKY_RAIN || s.sky == SKY_STORM ||
                   s.sky == SKY_SNOW || s.sky == SKY_FOG;
     if (cloudy) {
-        int drift = (int)(s.frame % 12) - 6;
+        int drift = (int)(s.frame * 6) - 6;
         int x = 450 + drift;
         uint32_t c = s.sky == SKY_STORM ? 0x665C92 : 0x779AAF;
         disc(&a, x - 100, 420, 82, c, 230);
@@ -162,7 +173,7 @@ static void draw_scene(lv_event_t *event)
     if (s.sky == SKY_RAIN || s.sky == SKY_STORM || s.sky == SKY_SNOW) {
         for (int i = 0; i < 15; i++) {
             int x = 210 + (i * 97) % 600;
-            int y = 505 + (i * 37 + (int)s.frame * 19) % 175;
+            int y = 505 + (i * 37 + (int)s.frame * 57) % 175;
             if (s.sky == SKY_SNOW) disc(&a, x, y, 6, p->light, 210);
             else stroke(&a, x, y, x - 18, y + 36, p->light, line_width * 2, 175);
         }
@@ -191,6 +202,41 @@ static void draw_scene(lv_event_t *event)
     for (int i = 0; i < 3; i++)
         stroke(&a, 320 + i * 55, 870 + i * 40, 800 - i * 60, 870 + i * 40,
                p->light, line_width, 55);
+}
+
+static bool scene_animated(void)
+{
+    return s.sky == SKY_RAIN || s.sky == SKY_STORM || s.sky == SKY_SNOW || s.sky == SKY_CLOUD;
+}
+
+static void cache_scene(void)
+{
+#if LV_USE_SNAPSHOT
+    s.cached = false;
+    uint32_t size = lv_snapshot_buf_size_needed(s.scene, LV_IMG_CF_TRUE_COLOR_ALPHA);
+    if (!size) return;
+    if (s.image_size != size) {
+        for (int i = 0; i < 2; i++) {
+            lv_img_cache_invalidate_src(&s.images[i]);
+            heap_caps_free(s.image_buf[i]);
+            s.image_buf[i] = NULL;
+        }
+        s.image_size = size;
+    }
+    int count = scene_animated() ? 2 : 1;
+    s.capturing = true;
+    for (int i = 0; i < count; i++) {
+        if (!s.image_buf[i]) s.image_buf[i] = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s.image_buf[i]) break;
+        lv_img_cache_invalidate_src(&s.images[i]);
+        s.frame = i;
+        if (lv_snapshot_take_to_buf(s.scene, LV_IMG_CF_TRUE_COLOR_ALPHA, &s.images[i],
+                                    s.image_buf[i], size) != LV_RES_OK) break;
+        if (i == count - 1) s.cached = true;
+    }
+    s.frame = 0;
+    s.capturing = false;
+#endif
 }
 
 static sky_t choose_sky(int code)
@@ -231,8 +277,10 @@ static void animate_scene(lv_timer_t *timer)
     (void)timer;
     lv_obj_t *tiles = lv_obj_get_parent(s.page);
     if (lv_tileview_get_tile_act(tiles) != s.page) return;
-    if (s.sky == SKY_RAIN || s.sky == SKY_STORM || s.sky == SKY_SNOW || s.sky == SKY_CLOUD) {
-        s.frame = (s.frame + 1) % 1000;
+    /* Keep the scene still while the tile is moving. */
+    if (lv_obj_get_scroll_x(tiles) != lv_obj_get_x(s.page)) return;
+    if (scene_animated() && s.cached) {
+        s.frame ^= 1;
         lv_obj_invalidate(s.scene);
     }
 }
@@ -311,7 +359,8 @@ void weather_dashboard_init(lv_obj_t *page, int w, int h)
     lv_obj_align(source, LV_ALIGN_BOTTOM_LEFT, margin, -h * 3 / 100);
     lv_obj_t *hint = label(page, &weather_font_32, 0x8299B6, "左右滑动切换");
     lv_obj_align(hint, LV_ALIGN_BOTTOM_RIGHT, -margin, -h * 3 / 100);
-    lv_timer_create(animate_scene, 250, NULL);
+    cache_scene();
+    lv_timer_create(animate_scene, 1000, NULL);
 }
 
 static int rounded(float value) { return (int)(value + (value < 0 ? -0.5f : 0.5f)); }
@@ -323,8 +372,10 @@ void weather_dashboard_update(const shenzhen_weather_t *weather, bool connected)
     snprintf(title, sizeof(title), "%s天气", clock_city_get(clock_settings_get().city)->name);
     set_text(s.title, title);
     if (!weather->valid) {
-        set_text(s.temperature, "--");
-        position_temperature_unit();
+        if (strcmp(lv_label_get_text(s.temperature), "--")) {
+            set_text(s.temperature, "--");
+            position_temperature_unit();
+        }
         set_text(s.condition, "--");
         set_text(s.range, "最高 --°   最低 --°");
         for (int i = 0; i < 3; i++) set_text(s.values[i], "--");
@@ -349,6 +400,7 @@ void weather_dashboard_update(const shenzhen_weather_t *weather, bool connected)
         s.sky = sky;
         lv_obj_set_style_bg_color(s.hero, lv_color_hex(palettes[sky].top), 0);
         lv_obj_set_style_bg_grad_color(s.hero, lv_color_hex(palettes[sky].bottom), 0);
+        cache_scene();
         lv_obj_invalidate(s.scene);
     }
     if (!weather->valid) return;
