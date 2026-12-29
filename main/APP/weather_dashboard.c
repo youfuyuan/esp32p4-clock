@@ -354,7 +354,7 @@ void weather_dashboard_init(lv_obj_t *page, int w, int h)
     }
     lv_obj_t *source = label(page, &lv_font_montserrat_16, 0x8299B6, "OPEN-METEO");
     lv_obj_align(source, LV_ALIGN_BOTTOM_LEFT, margin, -h * 3 / 100);
-    lv_obj_t *hint = label(page, &weather_font_32, 0x8299B6, "底部上滑显示导航");
+    lv_obj_t *hint = label(page, &weather_font_32, 0x8299B6, "顶部导航返回桌面");
     lv_obj_align(hint, LV_ALIGN_BOTTOM_RIGHT, -margin, -h * 3 / 100);
     cache_scene();
     lv_timer_create(animate_scene, 1000, NULL);

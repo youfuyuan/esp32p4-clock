@@ -1,4 +1,5 @@
 #include "wifi_ui.h"
+#include "desktop_home.h"
 #include "wifi_connect.h"
 #include "esp_lvgl_port.h"
 #include "freertos/FreeRTOS.h"
@@ -713,12 +714,21 @@ void wifi_ui_open(void)
     lv_obj_t *screen = lv_scr_act();
     lv_obj_update_layout(screen);
     s_width = lv_obj_get_width(screen);
-    s_height = lv_obj_get_height(screen);
+    int screen_height = lv_obj_get_height(screen);
+    int nav_height = desktop_home_nav_height(screen_height);
+    s_height = screen_height - nav_height;
     s_font = s_height >= 700 ? &weather_font_48 : &weather_font_32;
     s_unit = s_height >= 700 ? 64 : 44;
     s_margin = s_width * 4 / 100;
-    s_root = panel(lv_layer_top(), 0, 0, s_width, s_height, 0x101827, 0);
+    s_root = panel(lv_layer_top(), 0, nav_height, s_width, s_height, 0x101827, 0);
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);
     show_list();
     start_wifi_scan();
+}
+
+bool wifi_ui_close_preview(void)
+{
+    if (!s_root || s_boot_mode) return false;
+    close_ui(NULL);
+    return true;
 }

@@ -2,6 +2,7 @@
 #include "clock_settings.h"
 #include "desktop_tools.h"
 #include "desktop_home.h"
+#include "countdown_timer.h"
 #include "shenzhen_weather.h"
 #include "weather_dashboard.h"
 #include "wifi_ui.h"
@@ -13,6 +14,7 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "esp_sntp.h"
+#include "esp_timer.h"
 #include "eh_host_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -35,6 +37,18 @@ static lv_obj_t *s_hour_unit;
 static lv_obj_t *s_status;
 static lv_obj_t *s_date;
 static int s_previous[3] = {-1, -1, -1};
+static int s_wifi_rssi = 0;
+
+static void wifi_status_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        xEventGroupWaitBits(s_events, CONNECTED_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
+        int rssi = 0;
+        if (esp_wifi_sta_get_rssi(&rssi) == ESP_OK) __atomic_store_n(&s_wifi_rssi, rssi, __ATOMIC_RELAXED);
+        vTaskDelay(pdMS_TO_TICKS(10000));
+    }
+}
 
 static void wifi_boot_status(wifi_ui_status_t status, const char *message)
 {
@@ -47,6 +61,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(s_events, CONNECTED_BIT);
+        __atomic_store_n(&s_wifi_rssi, 0, __ATOMIC_RELAXED);
         char ssid[33] = {0};
         char password[65] = {0};
         bool has_credentials = wifi_credentials_load(ssid, sizeof(ssid),
@@ -200,6 +215,7 @@ static void update_weather(lv_timer_t *timer)
     bool connected = s_events && (xEventGroupGetBits(s_events) & CONNECTED_BIT);
     weather_dashboard_update(&weather, connected);
     desktop_tools_weather_update(&weather);
+    desktop_home_update(&weather, connected, __atomic_load_n(&s_wifi_rssi, __ATOMIC_RELAXED));
 }
 
 static void update_clock(lv_timer_t *timer)
@@ -261,14 +277,16 @@ void weather_clock_ui_init(void)
     lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_update_layout(screen);
     int sw = lv_obj_get_width(screen);
-    int sh = lv_obj_get_height(screen);
+    int screen_h = lv_obj_get_height(screen);
+    int nav_h = desktop_home_nav_height(screen_h);
+    int sh = screen_h - nav_h;
 
     /* Each application owns a full-screen page. The launcher controls visibility. */
     lv_obj_t *pages[DESKTOP_APP_COUNT];
     for (int i = 0; i < DESKTOP_APP_COUNT; i++) {
         pages[i] = lv_obj_create(screen);
-        lv_obj_set_pos(pages[i], 0, 0);
-        lv_obj_set_size(pages[i], LV_PCT(100), LV_PCT(100));
+        lv_obj_set_pos(pages[i], 0, nav_h);
+        lv_obj_set_size(pages[i], sw, sh);
         style_page(pages[i]);
     }
     lv_obj_t *clock_page = pages[DESKTOP_APP_CLOCK];
@@ -304,15 +322,16 @@ void weather_clock_ui_init(void)
         surface(card, 0, h / 2, w, 5, 0x090909, 0);
     }
     lv_obj_t *hint = make_label(clock_page, &weather_font_32, 0x777777);
-    lv_label_set_text(hint, "底部上滑显示导航");
+    lv_label_set_text(hint, "顶部导航返回桌面");
     lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, margin, -sh / 25);
     s_status = make_label(clock_page, &lv_font_montserrat_16, 0x777777);
     lv_label_set_text(s_status, "Wi-Fi disconnected");
     lv_obj_align(s_status, LV_ALIGN_BOTTOM_RIGHT, -margin, -sh / 25);
     desktop_tools_init(forecast_page, focus_page, settings_page, sw, sh);
+    countdown_timer_init(pages[DESKTOP_APP_TIMER], sw, sh);
     clock_ui_apply_settings();
     lv_timer_create(update_clock, 250, NULL);
-    desktop_home_init(screen, pages, sw, sh);
+    desktop_home_init(screen, pages, sw, screen_h);
     wifi_ui_open_boot();
 }
 
@@ -322,6 +341,9 @@ esp_err_t weather_clock_start(void)
     tzset();
     s_events = xEventGroupCreate();
     if (!s_events) return ESP_ERR_NO_MEM;
+    if (xTaskCreate(wifi_status_task, "wifi_status", 4096, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "Wi-Fi signal display task unavailable");
+    }
     return xTaskCreate(network_task, "clock_network", 6144, NULL, 5, NULL) == pdPASS
         ? ESP_OK : ESP_ERR_NO_MEM;
 }
