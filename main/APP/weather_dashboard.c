@@ -275,10 +275,7 @@ const char *weather_condition(int code)
 static void animate_scene(lv_timer_t *timer)
 {
     (void)timer;
-    lv_obj_t *tiles = lv_obj_get_parent(s.page);
-    if (lv_tileview_get_tile_act(tiles) != s.page) return;
-    /* Keep the scene still while the tile is moving. */
-    if (lv_obj_get_scroll_x(tiles) != lv_obj_get_x(s.page)) return;
+    if (lv_obj_has_flag(s.page, LV_OBJ_FLAG_HIDDEN)) return;
     if (scene_animated() && s.cached) {
         s.frame ^= 1;
         lv_obj_invalidate(s.scene);
@@ -357,7 +354,7 @@ void weather_dashboard_init(lv_obj_t *page, int w, int h)
     }
     lv_obj_t *source = label(page, &lv_font_montserrat_16, 0x8299B6, "OPEN-METEO");
     lv_obj_align(source, LV_ALIGN_BOTTOM_LEFT, margin, -h * 3 / 100);
-    lv_obj_t *hint = label(page, &weather_font_32, 0x8299B6, "左右滑动切换");
+    lv_obj_t *hint = label(page, &weather_font_32, 0x8299B6, "底部上滑显示导航");
     lv_obj_align(hint, LV_ALIGN_BOTTOM_RIGHT, -margin, -h * 3 / 100);
     cache_scene();
     lv_timer_create(animate_scene, 1000, NULL);

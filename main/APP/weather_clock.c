@@ -1,6 +1,7 @@
 #include "weather_clock.h"
 #include "clock_settings.h"
 #include "desktop_tools.h"
+#include "desktop_home.h"
 #include "shenzhen_weather.h"
 #include "weather_dashboard.h"
 #include "wifi_ui.h"
@@ -262,27 +263,22 @@ void weather_clock_ui_init(void)
     int sw = lv_obj_get_width(screen);
     int sh = lv_obj_get_height(screen);
 
-    /* The weather tile sits to the right of the clock. */
-    lv_obj_t *pages = lv_tileview_create(screen);
-    style_page(pages);
-    lv_obj_add_flag(pages, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(pages, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_scrollbar_mode(pages, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_t *clock_page = lv_tileview_add_tile(pages, 0, 0, LV_DIR_RIGHT);
-    lv_obj_t *weather_page = lv_tileview_add_tile(pages, 1, 0, LV_DIR_HOR);
-    lv_obj_t *forecast_page = lv_tileview_add_tile(pages, 2, 0, LV_DIR_HOR);
-    lv_obj_t *focus_page = lv_tileview_add_tile(pages, 3, 0, LV_DIR_HOR);
-    lv_obj_t *settings_page = lv_tileview_add_tile(pages, 4, 0, LV_DIR_LEFT);
-    style_page(weather_page);
-    style_page(clock_page);
-    style_page(forecast_page);
-    style_page(focus_page);
-    style_page(settings_page);
+    /* Each application owns a full-screen page. The launcher controls visibility. */
+    lv_obj_t *pages[DESKTOP_APP_COUNT];
+    for (int i = 0; i < DESKTOP_APP_COUNT; i++) {
+        pages[i] = lv_obj_create(screen);
+        lv_obj_set_pos(pages[i], 0, 0);
+        lv_obj_set_size(pages[i], LV_PCT(100), LV_PCT(100));
+        style_page(pages[i]);
+    }
+    lv_obj_t *clock_page = pages[DESKTOP_APP_CLOCK];
+    lv_obj_t *weather_page = pages[DESKTOP_APP_WEATHER];
+    lv_obj_t *forecast_page = pages[DESKTOP_APP_FORECAST];
+    lv_obj_t *focus_page = pages[DESKTOP_APP_FOCUS];
+    lv_obj_t *settings_page = pages[DESKTOP_APP_SETTINGS];
     weather_dashboard_init(weather_page, sw, sh);
     update_weather(NULL);
     lv_timer_create(update_weather, 1000, NULL);
-    lv_obj_update_layout(pages);
-    lv_obj_set_tile(pages, clock_page, LV_ANIM_OFF);
 
     int margin = sw * 3 / 100;
     int gap = sw * 2 / 100;
@@ -308,7 +304,7 @@ void weather_clock_ui_init(void)
         surface(card, 0, h / 2, w, 5, 0x090909, 0);
     }
     lv_obj_t *hint = make_label(clock_page, &weather_font_32, 0x777777);
-    lv_label_set_text(hint, "左滑切换页面");
+    lv_label_set_text(hint, "底部上滑显示导航");
     lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, margin, -sh / 25);
     s_status = make_label(clock_page, &lv_font_montserrat_16, 0x777777);
     lv_label_set_text(s_status, "Wi-Fi disconnected");
@@ -316,6 +312,7 @@ void weather_clock_ui_init(void)
     desktop_tools_init(forecast_page, focus_page, settings_page, sw, sh);
     clock_ui_apply_settings();
     lv_timer_create(update_clock, 250, NULL);
+    desktop_home_init(screen, pages, sw, sh);
     wifi_ui_open_boot();
 }
 
