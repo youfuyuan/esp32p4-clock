@@ -13,10 +13,25 @@
 - 夜间模式默认在 22:00 至次日 07:00 调暗画面。当前使用画面叠加实现，背光电路保持原有开关方式。
 - 每日闹钟默认关闭，开启后到点显示提醒弹窗。当前没有声音提醒。
 
+## 小智语音
+
+桌面新增「小智」图标，也可从最近使用中打开。进入后点击「开始说话」，说完点击「结束说话」。收到回复时可点击「打断并说话」。离开页面会关闭语音连接和音频设备。
+
+此移植使用小智 WebSocket v1 协议，支持 16 kHz Opus 采集、语音回复播放和手动对话。需要兼容该协议的服务器及实际音频硬件。当前没有集成离线唤醒词、自动云端激活、MQTT 传输、MCP 工具或摄像头功能。
+
+在 `idf.py menuconfig` 的 **XiaoZhi Voice** 中填写服务器 WebSocket 地址，启用 I2S 音频并按实际接线填写 GPIO。未配置时，应用会显示配置提示。可选 token 会编入固件，请妥善保管固件和配置文件。
+
+- 独立 I2S 数字麦克风和功放可使用 32 位槽，例如 INMP441 和支持对应格式的 I2S 功放。根据麦克风接线选择左右声道。已完成初始化的 16 位 I2S 设备可关闭 32 位槽选项。
+- 若板上使用 ES8311，启用 ES8311 选项，设置 MCLK、7 位 I²C 地址和可选功放使能引脚。驱动复用当前 BSP 的 I²C 总线，SDA 为 GPIO17，SCL 为 GPIO16。其他接线需调整 BSP 或音频适配层。
+- 请避开显示、触摸和 ESP32-C6 SDIO 已使用的引脚。具体引脚取决于开发板和扩展板，当前工程未预设音频引脚。
+- 随工程附带的乐鑫 Opus 编解码库仅支持 ESP32-P4 芯片版本 3.0 及以上。编译配置的最低芯片版本需与实际芯片匹配。
+
+上游协议参考 [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)，移植说明和依赖来源见 `third_party/xiaozhi/README.md`。
+
 设置保存在设备中。番茄钟进度和完成轮数保留到设备重启为止。
 
 ## 编译与烧录
 
 在已加载 ESP-IDF 环境的终端中运行 `idf.py build`。首次配置联网参数可使用 `idf.py menuconfig` 中的 Smart Weather Clock 菜单。
 
-本版本将 factory 应用分区扩大到 4 MB。首次更新请使用 `idf.py -p PORT flash` 写入分区表和固件，将 PORT 替换为设备串口。编译产物位于 `build/desktop.bin`。
+本版本将 factory 应用分区扩大到 4 MB。首次更新请使用 `idf.py -p PORT flash` 写入分区表和固件，将 PORT 替换为设备串口。默认编译产物位于 `build/desktop.bin`。使用 `idf.py -B build/xiaozhi build` 时产物位于 `build/xiaozhi/desktop.bin`。

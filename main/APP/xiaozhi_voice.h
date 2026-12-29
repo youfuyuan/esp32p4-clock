@@ -1,0 +1,17 @@
+#pragma once
+
+typedef enum {
+    XIAOZHI_READY,
+    XIAOZHI_NEEDS_CONFIG,
+    XIAOZHI_CONNECTING,
+    XIAOZHI_LISTENING,
+    XIAOZHI_WAITING,
+    XIAOZHI_SPEAKING,
+    XIAOZHI_NETWORK_ERROR,
+    XIAOZHI_AUDIO_ERROR
+} xiaozhi_state_t;
+
+xiaozhi_state_t xiaozhi_voice_state(void);
+void xiaozhi_voice_start(void);
+void xiaozhi_voice_stop(void);
+void xiaozhi_voice_close(void);

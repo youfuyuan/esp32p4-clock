@@ -21,6 +21,7 @@
 build/
 *.o
 *.a
+!components/esp_audio_codec/lib/esp32p4/libesp_audio_codec.a
 *.out
 *.exe # For any host-side utilities compiled on Windows
 

@@ -73,7 +73,7 @@ ui_characters = sorted(set(map(ord, "".join(chr(i) for i in range(32, 127)) +
     "网络未连接正在获取更新失败向上下左右滑动返回时钟数据来自东北西南偏无风查看等待"
     "°℃")))
 # Include Chinese characters from all UI strings so new labels get glyphs too.
-ui_sources = ("weather_clock.c", "weather_dashboard.c", "desktop_tools.c", "desktop_home.c", "countdown_timer.c", "clock_settings.c", "wifi_ui.c")
+ui_sources = ("weather_clock.c", "weather_dashboard.c", "desktop_tools.c", "desktop_home.c", "countdown_timer.c", "clock_settings.c", "wifi_ui.c", "xiaozhi_app.c")
 ui_strings = []
 for source in ui_sources:
     contents = (Path("main/APP") / source).read_text()

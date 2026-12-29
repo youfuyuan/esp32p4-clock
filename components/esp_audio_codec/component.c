@@ -1,0 +1,1 @@
+/* The codec implementation is supplied by the Espressif prebuilt library. */

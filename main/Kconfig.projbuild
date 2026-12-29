@@ -4,3 +4,73 @@ menu "Smart Weather Clock"
         range 5 180
         default 15
 endmenu
+
+menu "XiaoZhi Voice"
+    config XIAOZHI_SERVER_URL
+        string "XiaoZhi WebSocket server URL"
+        default ""
+        help
+            WebSocket endpoint of a XiaoZhi protocol v1 compatible server.
+
+    config XIAOZHI_SERVER_TOKEN
+        string "Optional server token"
+        default ""
+        help
+            Optional token supplied to the server. This value is embedded in the firmware.
+
+    config XIAOZHI_AUDIO_ENABLE
+        bool "Enable I2S voice hardware"
+        default n
+        help
+            Enable only after setting the pins for your microphone and speaker.
+            The default board support package does not define audio hardware.
+
+    if XIAOZHI_AUDIO_ENABLE
+        config XIAOZHI_I2S_BCLK
+            int "I2S BCLK GPIO"
+            range -1 54
+            default -1
+        config XIAOZHI_I2S_WS
+            int "I2S word select GPIO"
+            range -1 54
+            default -1
+        config XIAOZHI_I2S_DIN
+            int "I2S microphone data GPIO"
+            range -1 54
+            default -1
+        config XIAOZHI_I2S_DOUT
+            int "I2S speaker data GPIO"
+            range -1 54
+            default -1
+        config XIAOZHI_I2S_MCLK
+            int "I2S master clock GPIO (-1 if unused)"
+            range -1 54
+            default -1
+        config XIAOZHI_ES8311
+            bool "Initialize ES8311 on the board I2C bus"
+            default n
+        if XIAOZHI_ES8311
+            config XIAOZHI_ES8311_ADDR
+                int "ES8311 7-bit I2C address (24 or 25)"
+                range 24 25
+                default 24
+            config XIAOZHI_PA_GPIO
+                int "Amplifier enable GPIO (-1 if unused)"
+                range -1 54
+                default -1
+            config XIAOZHI_PA_ACTIVE_LOW
+                bool "Amplifier enable is active low"
+                default n
+        endif
+        config XIAOZHI_I2S_32BIT
+            bool "Use 32-bit I2S slots"
+            depends on !XIAOZHI_ES8311
+            default y
+            help
+                Use 32-bit slots for digital microphones such as INMP441.
+                Disable for preconfigured 16-bit I2S devices.
+        config XIAOZHI_MIC_RIGHT
+            bool "Read microphone from right slot"
+            default n
+    endif
+endmenu

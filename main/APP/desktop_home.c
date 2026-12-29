@@ -2,6 +2,7 @@
 #include "clock_settings.h"
 #include "weather_dashboard.h"
 #include "wifi_ui.h"
+#include "xiaozhi_app.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,8 +12,8 @@ extern const lv_font_t weather_font_32;
 extern const lv_font_t weather_font_48;
 extern const lv_font_t weather_font_112;
 
-static const char *const names[DESKTOP_APP_COUNT] = {"时钟", "天气", "七日预报", "番茄钟", "计时器", "设置中心"};
-static const uint32_t colors[DESKTOP_APP_COUNT] = {0x63C7FF, 0xFFC16B, 0x72D9C4, 0xFF8885, 0xF1A963, 0xB4A4FF};
+static const char *const names[DESKTOP_APP_COUNT] = {"时钟", "天气", "七日预报", "番茄钟", "计时器", "设置中心", "小智"};
+static const uint32_t colors[DESKTOP_APP_COUNT] = {0x63C7FF, 0xFFC16B, 0x72D9C4, 0xFF8885, 0xF1A963, 0xB4A4FF, 0x62DDB2};
 static struct {
     lv_obj_t *pages[DESKTOP_APP_COUNT], *home, *recent, *nav;
     lv_obj_t *time, *date, *wifi, *weather_city, *temperature, *condition, *sky_icon;
@@ -121,6 +122,16 @@ static void draw_icon(lv_event_t *event)
         line(&d, 64, 25, 38, 51, 4);
         line(&d, 38, 51, 64, 75, 4);
         line(&d, 62, 51, 36, 75, 4);
+    } else if (app == DESKTOP_APP_XIAOZHI) {
+        shape(&d, 23, 28, 77, 70, 18);
+        d.color = 0x223249;
+        shape(&d, 29, 34, 71, 64, 13);
+        d.color = colors[app];
+        shape(&d, 36, 42, 43, 51, 100);
+        shape(&d, 57, 42, 64, 51, 100);
+        line(&d, 44, 56, 56, 56, 3);
+        line(&d, 50, 28, 50, 20, 3);
+        shape(&d, 46, 14, 54, 22, 100);
     } else {
         ring(&d, 50, 50, 19, 5);
         line(&d, 50, 20, 50, 27, 5);
@@ -136,6 +147,7 @@ static void draw_icon(lv_event_t *event)
 
 static void show_page(int page)
 {
+    if (s.current == DESKTOP_APP_XIAOZHI && page != DESKTOP_APP_XIAOZHI) xiaozhi_app_close();
     for (int i = 0; i < DESKTOP_APP_COUNT; i++) {
         if (i == page) lv_obj_clear_flag(s.pages[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(s.pages[i], LV_OBJ_FLAG_HIDDEN);
@@ -178,6 +190,8 @@ static lv_obj_t *app_card(lv_obj_t *parent, int app, int x, int y, int w, int h)
     lv_obj_set_style_border_color(icon, lv_color_hex(colors[app]), 0);
     lv_obj_add_event_cb(icon, draw_icon, LV_EVENT_DRAW_MAIN_END, (void *)(intptr_t)app);
     lv_obj_t *title = label(card, names[app], &weather_font_32, 0xF0F5FC);
+    lv_obj_set_width(title, w - 4);
+    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align_to(title, icon, LV_ALIGN_OUT_BOTTOM_MID, 0, h * 5 / 100);
     return card;
 }

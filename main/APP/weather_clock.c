@@ -7,6 +7,7 @@
 #include "weather_dashboard.h"
 #include "wifi_ui.h"
 #include "wifi_connect.h"
+#include "xiaozhi_app.h"
 #include "esp_lvgl_port.h"
 #include "lvgl.h"
 #include "esp_log.h"
@@ -329,6 +330,7 @@ void weather_clock_ui_init(void)
     lv_obj_align(s_status, LV_ALIGN_BOTTOM_RIGHT, -margin, -sh / 25);
     desktop_tools_init(forecast_page, focus_page, settings_page, sw, sh);
     countdown_timer_init(pages[DESKTOP_APP_TIMER], sw, sh);
+    xiaozhi_app_init(pages[DESKTOP_APP_XIAOZHI], sw, sh);
     clock_ui_apply_settings();
     lv_timer_create(update_clock, 250, NULL);
     desktop_home_init(screen, pages, sw, screen_h);
