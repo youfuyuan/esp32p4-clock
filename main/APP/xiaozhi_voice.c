@@ -18,6 +18,15 @@
 #define CLOUD_OTA_URL "https://api.tenclass.net/xiaozhi/ota/"
 #define MAX_OPUS 2048
 #define MAX_INCOMING 4096
+#define AUDIO_FRAME_MS 60
+#define SPEECH_CONFIRM_FRAMES 3
+#define RESPONSE_TIMEOUT_MS 15000
+#ifndef CONFIG_XIAOZHI_VOICE_THRESHOLD
+#define CONFIG_XIAOZHI_VOICE_THRESHOLD 450
+#endif
+#ifndef CONFIG_XIAOZHI_SILENCE_MS
+#define CONFIG_XIAOZHI_SILENCE_MS 900
+#endif
 /* ESP-IDF task stack sizes are in bytes. Opus encoding can need about 40 KB
  * of stack, in addition to the session and network call frames. */
 #define VOICE_TASK_STACK_BYTES (64 * 1024)
@@ -275,8 +284,11 @@ static xiaozhi_state_t run_session(bool mqtt, bool websocket, bool *cancelled)
         ESP_LOGW(TAG, "Unsupported cloud audio format");
         goto done;
     }
-    if (esp_xiaozhi_chat_send_start_listening(chat, ESP_XIAOZHI_CHAT_LISTENING_MODE_MANUAL) != ESP_OK) goto done;
+    if (esp_xiaozhi_chat_send_start_listening(chat, ESP_XIAOZHI_CHAT_LISTENING_MODE_AUTO) != ESP_OK) goto done;
     xiaozhi_state_t mode = XIAOZHI_LISTENING;
+    unsigned speech_frames = 0, silence_ms = 0;
+    bool speech_detected = false;
+    TickType_t waiting_since = 0;
     set_state(mode);
     for (;;) {
         command_t cmd;
@@ -285,13 +297,16 @@ static xiaozhi_state_t run_session(bool mqtt, bool websocket, bool *cancelled)
             if (cmd == CMD_STOP && mode == XIAOZHI_LISTENING) {
                 if (esp_xiaozhi_chat_send_stop_listening(chat) != ESP_OK) goto done;
                 mode = XIAOZHI_WAITING;
+                waiting_since = xTaskGetTickCount();
                 set_state(mode);
             } else if (cmd == CMD_START && mode != XIAOZHI_LISTENING) {
                 clear_subtitles();
                 if (mode == XIAOZHI_SPEAKING || mode == XIAOZHI_WAITING) {
                     if (esp_xiaozhi_chat_send_abort_speaking(chat, ESP_XIAOZHI_CHAT_ABORT_SPEAKING_REASON_STOP_LISTENING) != ESP_OK) goto done;
                 }
-                if (esp_xiaozhi_chat_send_start_listening(chat, ESP_XIAOZHI_CHAT_LISTENING_MODE_MANUAL) != ESP_OK) goto done;
+                if (esp_xiaozhi_chat_send_start_listening(chat, ESP_XIAOZHI_CHAT_LISTENING_MODE_AUTO) != ESP_OK) goto done;
+                speech_frames = silence_ms = 0;
+                speech_detected = false;
                 mode = XIAOZHI_LISTENING;
                 set_state(mode);
             }
@@ -304,11 +319,18 @@ static xiaozhi_state_t run_session(bool mqtt, bool websocket, bool *cancelled)
         while (xQueueReceive(s_messages, &msg, 0) == pdTRUE) {
             bool failed = false;
             if (msg->kind == MSG_ERROR) failed = true;
-            else if (msg->kind == MSG_TTS_START && mode == XIAOZHI_WAITING) {
+            else if (msg->kind == MSG_TTS_START && (mode == XIAOZHI_WAITING || mode == XIAOZHI_LISTENING)) {
                 mode = XIAOZHI_SPEAKING;
                 set_state(mode);
             } else if (msg->kind == MSG_TTS_STOP && mode == XIAOZHI_SPEAKING) {
-                mode = XIAOZHI_READY;
+                xiaozhi_audio_flush_capture();
+                if (esp_xiaozhi_chat_send_start_listening(chat, ESP_XIAOZHI_CHAT_LISTENING_MODE_AUTO) != ESP_OK) {
+                    free(msg);
+                    goto done;
+                }
+                speech_frames = silence_ms = 0;
+                speech_detected = false;
+                mode = XIAOZHI_LISTENING;
                 set_state(mode);
             } else if (msg->kind == MSG_AUDIO && mode == XIAOZHI_SPEAKING) {
                 if (xiaozhi_audio_play(msg->data, msg->length, msg->duration ? msg->duration : params.frame_duration) != ESP_OK) {
@@ -323,7 +345,8 @@ static xiaozhi_state_t run_session(bool mqtt, bool websocket, bool *cancelled)
         if (mode == XIAOZHI_LISTENING) {
             uint8_t packet[MAX_OPUS];
             size_t length = 0;
-            if (xiaozhi_audio_capture(packet, sizeof(packet), &length) != ESP_OK) {
+            unsigned level = 0;
+            if (xiaozhi_audio_capture(packet, sizeof(packet), &length, &level) != ESP_OK) {
                 result = XIAOZHI_AUDIO_ERROR;
                 goto done;
             }
@@ -335,7 +358,32 @@ static xiaozhi_state_t run_session(bool mqtt, bool websocket, bool *cancelled)
             }
             if (!uxQueueMessagesWaiting(s_commands) &&
                 esp_xiaozhi_chat_send_audio_data(chat, (const char *)packet, length) != ESP_OK) goto done;
+            if (level >= CONFIG_XIAOZHI_VOICE_THRESHOLD) {
+                if (!speech_detected && ++speech_frames >= SPEECH_CONFIRM_FRAMES) {
+                    speech_detected = true;
+                    clear_subtitles();
+                }
+                silence_ms = 0;
+            } else if (speech_detected) {
+                silence_ms += AUDIO_FRAME_MS;
+                if (silence_ms >= CONFIG_XIAOZHI_SILENCE_MS) {
+                    if (esp_xiaozhi_chat_send_stop_listening(chat) != ESP_OK) goto done;
+                    mode = XIAOZHI_WAITING;
+                    waiting_since = xTaskGetTickCount();
+                    set_state(mode);
+                }
+            } else {
+                speech_frames = 0;
+            }
         } else {
+            if (mode == XIAOZHI_WAITING &&
+                xTaskGetTickCount() - waiting_since >= pdMS_TO_TICKS(RESPONSE_TIMEOUT_MS)) {
+                if (esp_xiaozhi_chat_send_start_listening(chat, ESP_XIAOZHI_CHAT_LISTENING_MODE_AUTO) != ESP_OK) goto done;
+                speech_frames = silence_ms = 0;
+                speech_detected = false;
+                mode = XIAOZHI_LISTENING;
+                set_state(mode);
+            }
             vTaskDelay(pdMS_TO_TICKS(10));
         }
     }
@@ -375,10 +423,10 @@ static void voice_task(void *arg)
             set_state(XIAOZHI_READY);
             continue;
         }
-        if (ready && cmd == CMD_START && audio_configured()) {
+        if (ready && audio_configured()) {
             set_state(XIAOZHI_CONNECTING);
             xiaozhi_state_t result = run_session(mqtt, websocket, &cancelled);
-            ready = cancelled;
+            ready = false;
             set_state(cancelled ? XIAOZHI_READY : result);
         }
     }

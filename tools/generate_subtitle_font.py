@@ -82,7 +82,7 @@ library = ptr()
 face = C.POINTER(Face)()
 check(ft.FT_Init_FreeType(C.byref(library)))
 check(ft.FT_New_Face(library, sys.argv[1].encode(), 0, C.byref(face)))
-check(ft.FT_Set_Pixel_Sizes(face, 20, 20))
+check(ft.FT_Set_Pixel_Sizes(face, 24, 24))
 bitmap, metrics, included = bytearray(), [], []
 ascent = descent = 0
 for code in characters:

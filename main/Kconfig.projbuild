@@ -14,6 +14,16 @@ menu "XiaoZhi Voice"
             The default board support package does not define audio hardware.
 
     if XIAOZHI_AUDIO_ENABLE
+        config XIAOZHI_VOICE_THRESHOLD
+            int "Automatic speech detection level"
+            range 50 10000
+            default 450
+            help
+                Mean absolute 16-bit PCM amplitude used to detect speech. Raise it in noisy rooms.
+        config XIAOZHI_SILENCE_MS
+            int "Silence before ending speech (ms)"
+            range 480 3000
+            default 900
         config XIAOZHI_I2S_BCLK
             int "I2S BCLK GPIO"
             range -1 54

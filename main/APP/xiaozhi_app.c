@@ -9,6 +9,7 @@ extern const lv_font_t weather_font_48;
 extern const lv_font_t xiaozhi_subtitle_font;
 
 static lv_obj_t *s_status, *s_action, *s_face, *s_bars[7], *s_code_label;
+static lv_obj_t *s_button;
 static lv_obj_t *s_subtitle_panel, *s_user_text, *s_assistant_text, *s_subtitle_placeholder;
 static xiaozhi_subtitles_t s_subtitle_snapshot;
 static uint32_t s_subtitle_revision = UINT32_MAX;
@@ -43,10 +44,8 @@ static void action_clicked(lv_event_t *event)
 {
     (void)event;
     xiaozhi_state_t state = xiaozhi_voice_state();
-    if (state == XIAOZHI_LISTENING) xiaozhi_voice_stop();
-    else if (state == XIAOZHI_NETWORK_ERROR || state == XIAOZHI_MEMORY_ERROR) xiaozhi_voice_open();
-    else if (state != XIAOZHI_NEEDS_CONFIG && state != XIAOZHI_CONNECTING &&
-             state != XIAOZHI_ACTIVATING) xiaozhi_voice_start();
+    if (state == XIAOZHI_NETWORK_ERROR || state == XIAOZHI_MEMORY_ERROR || state == XIAOZHI_AUDIO_ERROR)
+        xiaozhi_voice_open();
 }
 
 static void refresh(lv_timer_t *timer)
@@ -74,8 +73,8 @@ static void refresh(lv_timer_t *timer)
     }
     if (state != s_last) {
         s_last = state;
-        const char *status = "点击开始语音对话";
-        const char *action = "开始说话";
+        const char *status = "正在聆听，请说话";
+        const char *action = "重试";
         uint32_t color = 0x62DDB2;
         switch (state) {
         case XIAOZHI_NEEDS_CONFIG:
@@ -95,16 +94,13 @@ static void refresh(lv_timer_t *timer)
             break;
         case XIAOZHI_LISTENING:
             status = "正在聆听，请说话";
-            action = "结束说话";
             break;
         case XIAOZHI_WAITING:
             status = "正在等待回复";
-            action = "重新说话";
             color = 0xFFC16B;
             break;
         case XIAOZHI_SPEAKING:
             status = "小智正在说话";
-            action = "打断并说话";
             color = 0x63C7FF;
             break;
         case XIAOZHI_NETWORK_ERROR:
@@ -126,6 +122,9 @@ static void refresh(lv_timer_t *timer)
         }
         lv_label_set_text(s_status, status);
         lv_label_set_text(s_action, action);
+        bool retry = state == XIAOZHI_NETWORK_ERROR || state == XIAOZHI_AUDIO_ERROR || state == XIAOZHI_MEMORY_ERROR;
+        if (retry) lv_obj_clear_flag(s_button, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_button, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_border_color(s_face, lv_color_hex(color), 0);
         lv_obj_set_style_bg_color(lv_obj_get_parent(s_action), lv_color_hex(color), 0);
         for (int i = 0; i < 7; i++) lv_obj_set_style_bg_color(s_bars[i], lv_color_hex(color), 0);
@@ -166,8 +165,8 @@ void xiaozhi_app_init(lv_obj_t *page, int width, int height)
     lv_obj_set_pos(title, width * 5 / 100, height * 3 / 100);
     lv_obj_t *brand = caption(page, "XIAOZHI  /  VOICE", &lv_font_montserrat_16, 0x91A6BE);
     lv_obj_align_to(brand, title, LV_ALIGN_OUT_RIGHT_MID, 16, 0);
-    int size = LV_MIN(width * 22 / 100, height * 24 / 100);
-    s_face = panel(page, (width - size) / 2, height * 12 / 100, size, size, 0x20334B, size / 4);
+    int size = LV_MIN(width * 19 / 100, height * 21 / 100);
+    s_face = panel(page, (width - size) / 2, height * 10 / 100, size, size, 0x20334B, size / 4);
     lv_obj_set_style_border_width(s_face, 3, 0);
     for (int i = 0; i < 7; i++) {
         s_bars[i] = panel(s_face, 0, 0, 10, 18, 0x62DDB2, 5);
@@ -179,9 +178,9 @@ void xiaozhi_app_init(lv_obj_t *page, int width, int height)
     s_status = caption(page, "", &weather_font_32, 0xD9E7F4);
     lv_obj_set_width(s_status, width * 90 / 100);
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_status, LV_ALIGN_TOP_MID, 0, height * 38 / 100);
-    s_subtitle_panel = panel(page, width * 5 / 100, height * 49 / 100,
-                             width * 90 / 100, height * 27 / 100, 0x20334B, 16);
+    lv_obj_align(s_status, LV_ALIGN_TOP_MID, 0, height * 32 / 100);
+    s_subtitle_panel = panel(page, width * 4 / 100, height * 44 / 100,
+                             width * 92 / 100, height * 53 / 100, 0x20334B, 16);
     lv_obj_add_flag(s_subtitle_panel, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(s_subtitle_panel, LV_DIR_VER);
     lv_obj_set_style_pad_all(s_subtitle_panel, 8, 0);
@@ -195,13 +194,13 @@ void xiaozhi_app_init(lv_obj_t *page, int width, int height)
     lv_label_set_long_mode(s_assistant_text, LV_LABEL_LONG_WRAP);
     lv_obj_set_pos(s_user_text, 0, 0);
     lv_obj_set_pos(s_assistant_text, 0, 8);
-    lv_obj_t *button = lv_btn_create(page);
-    lv_obj_set_size(button, LV_MAX(200, width * 22 / 100), LV_MAX(52, height * 11 / 100));
-    lv_obj_align(button, LV_ALIGN_TOP_MID, 0, height * 80 / 100);
-    lv_obj_set_style_radius(button, 18, 0);
-    lv_obj_set_style_shadow_width(button, 0, 0);
-    lv_obj_add_event_cb(button, action_clicked, LV_EVENT_CLICKED, NULL);
-    s_action = caption(button, "", &weather_font_32, 0x101B2D);
+    s_button = lv_btn_create(page);
+    lv_obj_set_size(s_button, LV_MAX(100, width * 15 / 100), LV_MAX(36, height * 10 / 100));
+    lv_obj_align(s_button, LV_ALIGN_TOP_RIGHT, -(width * 4 / 100), height * 32 / 100);
+    lv_obj_set_style_radius(s_button, 12, 0);
+    lv_obj_set_style_shadow_width(s_button, 0, 0);
+    lv_obj_add_event_cb(s_button, action_clicked, LV_EVENT_CLICKED, NULL);
+    s_action = caption(s_button, "", &weather_font_32, 0x101B2D);
     lv_obj_center(s_action);
     refresh(NULL);
     lv_timer_create(refresh, 200, NULL);

@@ -196,7 +196,17 @@ fail:
     return err;
 }
 
-esp_err_t xiaozhi_audio_capture(uint8_t *packet, size_t capacity, size_t *length)
+void xiaozhi_audio_flush_capture(void)
+{
+    /* Discard microphone samples accumulated while the speaker was playing. */
+    for (int i = 0; i < 16; i++) {
+        size_t bytes = 0;
+        esp_err_t err = i2s_channel_read(s_rx, s_slots, CAPTURE_SAMPLES * 2 * sizeof(s_slots[0]), &bytes, 0);
+        if (err != ESP_OK || !bytes) break;
+    }
+}
+
+esp_err_t xiaozhi_audio_capture(uint8_t *packet, size_t capacity, size_t *length, unsigned *level)
 {
     size_t bytes = 0;
     esp_err_t err = i2s_channel_read(s_rx, s_slots, CAPTURE_SAMPLES * 2 * sizeof(s_slots[0]), &bytes, 200);
@@ -206,13 +216,17 @@ esp_err_t xiaozhi_audio_capture(uint8_t *packet, size_t capacity, size_t *length
 #else
     const int slot = 0;
 #endif
+    unsigned amplitude_sum = 0;
     for (int i = 0; i < CAPTURE_SAMPLES; i++) {
 #if CONFIG_XIAOZHI_I2S_32BIT
         s_pcm[i] = s_slots[i * 2 + slot] >> 16;
 #else
         s_pcm[i] = s_slots[i * 2 + slot];
 #endif
+        int sample = s_pcm[i];
+        amplitude_sum += sample < 0 ? -sample : sample;
     }
+    if (level) *level = amplitude_sum / CAPTURE_SAMPLES;
     esp_audio_enc_in_frame_t in = { .buffer = (uint8_t *)s_pcm, .len = CAPTURE_SAMPLES * sizeof(int16_t) };
     esp_audio_enc_out_frame_t out = { .buffer = packet, .len = capacity };
     if (esp_opus_enc_process(s_encoder, &in, &out) != ESP_AUDIO_ERR_OK) return ESP_FAIL;
@@ -248,8 +262,9 @@ esp_err_t xiaozhi_audio_play(const uint8_t *packet, size_t length, int duration_
 #else
 esp_err_t xiaozhi_audio_open(void) { return ESP_ERR_NOT_SUPPORTED; }
 void xiaozhi_audio_close(void) {}
-esp_err_t xiaozhi_audio_capture(uint8_t *p, size_t c, size_t *n)
-{ (void)p; (void)c; (void)n; return ESP_ERR_NOT_SUPPORTED; }
+void xiaozhi_audio_flush_capture(void) {}
+esp_err_t xiaozhi_audio_capture(uint8_t *p, size_t c, size_t *n, unsigned *level)
+{ (void)p; (void)c; (void)n; (void)level; return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t xiaozhi_audio_play(const uint8_t *p, size_t n, int d)
 { (void)p; (void)n; (void)d; return ESP_ERR_NOT_SUPPORTED; }
 #endif
