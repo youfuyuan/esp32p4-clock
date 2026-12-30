@@ -33,13 +33,34 @@ static int16_t s_pcm[MAX_PLAY_SAMPLES];
 static const audio_codec_if_t *s_codec;
 static const audio_codec_ctrl_if_t *s_ctrl;
 static const audio_codec_gpio_if_t *s_gpio;
+#if CONFIG_XIAOZHI_ES8311_DEDICATED_I2C
+static i2c_master_bus_handle_t s_codec_bus;
+#endif
 
 static esp_err_t es8311_open(void)
 {
+    i2c_master_bus_handle_t codec_bus;
+    int codec_port;
+#if CONFIG_XIAOZHI_ES8311_DEDICATED_I2C
+    i2c_master_bus_config_t bus_config = {
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .i2c_port = I2C_NUM_1,
+        .sda_io_num = CONFIG_XIAOZHI_ES8311_SDA,
+        .scl_io_num = CONFIG_XIAOZHI_ES8311_SCL,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true
+    };
+    if (i2c_new_master_bus(&bus_config, &s_codec_bus) != ESP_OK) return ESP_FAIL;
+    codec_bus = s_codec_bus;
+    codec_port = I2C_NUM_1;
+#else
     if (!bus_handle && myiic_init() != ESP_OK) return ESP_FAIL;
+    codec_bus = bus_handle;
+    codec_port = IIC_NUM_PORT;
+#endif
     audio_codec_i2c_cfg_t i2c = {
-        .port = IIC_NUM_PORT, .addr = CONFIG_XIAOZHI_ES8311_ADDR << 1,
-        .bus_handle = bus_handle
+        .port = codec_port, .addr = CONFIG_XIAOZHI_ES8311_ADDR << 1,
+        .bus_handle = codec_bus
     };
     s_ctrl = audio_codec_new_i2c_ctrl(&i2c);
     s_gpio = audio_codec_new_gpio();
@@ -72,6 +93,12 @@ static void es8311_close(void)
     }
     if (s_ctrl) { audio_codec_delete_ctrl_if(s_ctrl); s_ctrl = NULL; }
     if (s_gpio) { audio_codec_delete_gpio_if(s_gpio); s_gpio = NULL; }
+#if CONFIG_XIAOZHI_ES8311_DEDICATED_I2C
+    if (s_codec_bus) {
+        i2c_del_master_bus(s_codec_bus);
+        s_codec_bus = NULL;
+    }
+#endif
 }
 #endif
 #if CONFIG_XIAOZHI_I2S_32BIT

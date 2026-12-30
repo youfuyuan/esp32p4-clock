@@ -38,6 +38,21 @@ menu "XiaoZhi Voice"
             bool "Initialize ES8311 on the board I2C bus"
             default n
         if XIAOZHI_ES8311
+            config XIAOZHI_ES8311_DEDICATED_I2C
+                bool "Use a separate I2C bus for ES8311"
+                default n
+                help
+                    Use I2C controller 1 for the codec. Leave disabled to use the BSP I2C bus.
+            if XIAOZHI_ES8311_DEDICATED_I2C
+                config XIAOZHI_ES8311_SDA
+                    int "ES8311 I2C SDA GPIO"
+                    range 0 54
+                    default 28
+                config XIAOZHI_ES8311_SCL
+                    int "ES8311 I2C SCL GPIO"
+                    range 0 54
+                    default 29
+            endif
             config XIAOZHI_ES8311_ADDR
                 int "ES8311 7-bit I2C address (24 or 25)"
                 range 24 25
