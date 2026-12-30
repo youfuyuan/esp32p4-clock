@@ -1,9 +1,12 @@
 #pragma once
 
+#include <stddef.h>
+
 typedef enum {
     XIAOZHI_READY,
     XIAOZHI_NEEDS_CONFIG,
     XIAOZHI_CONNECTING,
+    XIAOZHI_ACTIVATING,
     XIAOZHI_LISTENING,
     XIAOZHI_WAITING,
     XIAOZHI_SPEAKING,
@@ -12,6 +15,8 @@ typedef enum {
 } xiaozhi_state_t;
 
 xiaozhi_state_t xiaozhi_voice_state(void);
+void xiaozhi_voice_activation_code(char *buffer, size_t size);
+void xiaozhi_voice_open(void);
 void xiaozhi_voice_start(void);
 void xiaozhi_voice_stop(void);
 void xiaozhi_voice_close(void);

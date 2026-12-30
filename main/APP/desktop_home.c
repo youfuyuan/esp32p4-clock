@@ -3,6 +3,7 @@
 #include "weather_dashboard.h"
 #include "wifi_ui.h"
 #include "xiaozhi_app.h"
+#include "xiaozhi_voice.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -148,6 +149,7 @@ static void draw_icon(lv_event_t *event)
 static void show_page(int page)
 {
     if (s.current == DESKTOP_APP_XIAOZHI && page != DESKTOP_APP_XIAOZHI) xiaozhi_app_close();
+    if (page == DESKTOP_APP_XIAOZHI && s.current != DESKTOP_APP_XIAOZHI) xiaozhi_voice_open();
     for (int i = 0; i < DESKTOP_APP_COUNT; i++) {
         if (i == page) lv_obj_clear_flag(s.pages[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(s.pages[i], LV_OBJ_FLAG_HIDDEN);

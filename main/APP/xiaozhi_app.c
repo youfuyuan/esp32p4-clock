@@ -1,11 +1,13 @@
 #include "xiaozhi_app.h"
 #include "xiaozhi_voice.h"
 #include <stdint.h>
+#include <string.h>
 
 extern const lv_font_t weather_font_32;
 extern const lv_font_t weather_font_48;
 
-static lv_obj_t *s_status, *s_action, *s_face, *s_bars[7];
+static lv_obj_t *s_status, *s_action, *s_face, *s_bars[7], *s_code_label;
+static char s_last_code[32];
 static xiaozhi_state_t s_last = (xiaozhi_state_t)-1;
 
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius)
@@ -35,8 +37,9 @@ static void action_clicked(lv_event_t *event)
     (void)event;
     xiaozhi_state_t state = xiaozhi_voice_state();
     if (state == XIAOZHI_LISTENING) xiaozhi_voice_stop();
-    else if (state == XIAOZHI_CONNECTING) xiaozhi_voice_close();
-    else if (state != XIAOZHI_NEEDS_CONFIG) xiaozhi_voice_start();
+    else if (state == XIAOZHI_NETWORK_ERROR) xiaozhi_voice_open();
+    else if (state != XIAOZHI_NEEDS_CONFIG && state != XIAOZHI_CONNECTING &&
+             state != XIAOZHI_ACTIVATING) xiaozhi_voice_start();
 }
 
 static void refresh(lv_timer_t *timer)
@@ -50,13 +53,18 @@ static void refresh(lv_timer_t *timer)
         uint32_t color = 0x62DDB2;
         switch (state) {
         case XIAOZHI_NEEDS_CONFIG:
-            status = "请在编译配置中设置音频和服务器";
+            status = "请在编译配置中设置音频";
             action = "等待配置";
             color = 0x91A6BE;
             break;
         case XIAOZHI_CONNECTING:
-            status = "正在连接服务器";
-            action = "取消连接";
+            status = "正在连接小智云服务";
+            action = "连接中";
+            color = 0xFFC16B;
+            break;
+        case XIAOZHI_ACTIVATING:
+            status = "请在 xiaozhi.me 输入设备码";
+            action = "等待确认";
             color = 0xFFC16B;
             break;
         case XIAOZHI_LISTENING:
@@ -74,7 +82,7 @@ static void refresh(lv_timer_t *timer)
             color = 0x63C7FF;
             break;
         case XIAOZHI_NETWORK_ERROR:
-            status = "连接失败，请检查网络和服务器";
+            status = "连接失败，请检查网络和设备";
             action = "重试";
             color = 0xFF8885;
             break;
@@ -90,6 +98,19 @@ static void refresh(lv_timer_t *timer)
         lv_obj_set_style_border_color(s_face, lv_color_hex(color), 0);
         lv_obj_set_style_bg_color(lv_obj_get_parent(s_action), lv_color_hex(color), 0);
         for (int i = 0; i < 7; i++) lv_obj_set_style_bg_color(s_bars[i], lv_color_hex(color), 0);
+    }
+    char code[32];
+    xiaozhi_voice_activation_code(code, sizeof(code));
+    bool show_code = state == XIAOZHI_ACTIVATING && code[0];
+    if (strcmp(code, s_last_code) != 0) {
+        strcpy(s_last_code, code);
+        lv_label_set_text(s_code_label, code);
+    }
+    if (show_code) lv_obj_clear_flag(s_code_label, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_code_label, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < 7; i++) {
+        if (show_code) lv_obj_add_flag(s_bars[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(s_bars[i], LV_OBJ_FLAG_HIDDEN);
     }
     if (state == XIAOZHI_LISTENING || state == XIAOZHI_SPEAKING) {
         static unsigned phase;
@@ -121,6 +142,9 @@ void xiaozhi_app_init(lv_obj_t *page, int width, int height)
         s_bars[i] = panel(s_face, 0, 0, 10, 18, 0x62DDB2, 5);
         lv_obj_align(s_bars[i], LV_ALIGN_CENTER, (i - 3) * 20, 0);
     }
+    s_code_label = caption(s_face, "", &lv_font_montserrat_24, 0xF0F5FC);
+    lv_obj_center(s_code_label);
+    lv_obj_add_flag(s_code_label, LV_OBJ_FLAG_HIDDEN);
     s_status = caption(page, "", &weather_font_32, 0xD9E7F4);
     lv_obj_set_width(s_status, width * 90 / 100);
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);

@@ -6,18 +6,6 @@ menu "Smart Weather Clock"
 endmenu
 
 menu "XiaoZhi Voice"
-    config XIAOZHI_SERVER_URL
-        string "XiaoZhi WebSocket server URL"
-        default ""
-        help
-            WebSocket endpoint of a XiaoZhi protocol v1 compatible server.
-
-    config XIAOZHI_SERVER_TOKEN
-        string "Optional server token"
-        default ""
-        help
-            Optional token supplied to the server. This value is embedded in the firmware.
-
     config XIAOZHI_AUDIO_ENABLE
         bool "Enable I2S voice hardware"
         default n
