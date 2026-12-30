@@ -34,6 +34,7 @@ typedef struct {
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static xiaozhi_state_t s_state = XIAOZHI_READY;
 static char s_code[32];
+static xiaozhi_subtitles_t s_subtitles;
 static bool s_overflow;
 static TaskHandle_t s_task;
 static QueueHandle_t s_commands, s_messages;
@@ -84,6 +85,37 @@ void xiaozhi_voice_activation_code(char *buffer, size_t size)
     portEXIT_CRITICAL(&s_lock);
 }
 
+void xiaozhi_voice_subtitles(xiaozhi_subtitles_t *out)
+{
+    if (!out) return;
+    portENTER_CRITICAL(&s_lock);
+    *out = s_subtitles;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static void clear_subtitles(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_subtitles.user[0] = 0;
+    s_subtitles.assistant[0] = 0;
+    s_subtitles.revision++;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+/* Copy only complete UTF-8 characters into the bounded subtitle buffer. */
+static void append_text(char *dest, size_t capacity, const char *text)
+{
+    size_t used = strlen(dest);
+    size_t available = capacity - used - 1;
+    size_t length = strnlen(text, available + 1);
+    if (length > available) {
+        length = available;
+        while (length && ((unsigned char)text[length] & 0xc0) == 0x80) length--;
+    }
+    memcpy(dest + used, text, length);
+    dest[used + length] = 0;
+}
+
 static void mark_overflow(void)
 {
     portENTER_CRITICAL(&s_lock);
@@ -117,7 +149,20 @@ static void packet_received(const esp_xiaozhi_chat_audio_t *packet, void *ctx)
 static void chat_event(esp_xiaozhi_chat_event_t event, void *data, void *ctx)
 {
     (void)ctx;
-    if (event == ESP_XIAOZHI_CHAT_EVENT_CHAT_ERROR) {
+    if (event == ESP_XIAOZHI_CHAT_EVENT_CHAT_TEXT && data) {
+        const esp_xiaozhi_chat_text_data_t *text = data;
+        if (!text->text || !text->text[0]) return;
+        portENTER_CRITICAL(&s_lock);
+        if (text->role == ESP_XIAOZHI_CHAT_TEXT_ROLE_USER) {
+            s_subtitles.user[0] = 0;
+            s_subtitles.assistant[0] = 0;
+            append_text(s_subtitles.user, sizeof(s_subtitles.user), text->text);
+        } else if (text->role == ESP_XIAOZHI_CHAT_TEXT_ROLE_ASSISTANT) {
+            append_text(s_subtitles.assistant, sizeof(s_subtitles.assistant), text->text);
+        }
+        s_subtitles.revision++;
+        portEXIT_CRITICAL(&s_lock);
+    } else if (event == ESP_XIAOZHI_CHAT_EVENT_CHAT_ERROR) {
         enqueue_message(MSG_ERROR, NULL, 0, 0);
     } else if (event == ESP_XIAOZHI_CHAT_EVENT_CHAT_TTS_STATE && data) {
         const esp_xiaozhi_chat_tts_state_t *tts = data;
@@ -208,6 +253,7 @@ static xiaozhi_state_t run_session(bool mqtt, bool websocket, bool *cancelled)
     esp_xiaozhi_chat_handle_t chat = 0;
     xiaozhi_state_t result = XIAOZHI_NETWORK_ERROR;
     clear_messages();
+    clear_subtitles();
     if (xiaozhi_audio_open() != ESP_OK) return XIAOZHI_AUDIO_ERROR;
     esp_xiaozhi_chat_config_t config = {
         .audio_type = ESP_XIAOZHI_CHAT_AUDIO_TYPE_OPUS,
@@ -241,6 +287,7 @@ static xiaozhi_state_t run_session(bool mqtt, bool websocket, bool *cancelled)
                 mode = XIAOZHI_WAITING;
                 set_state(mode);
             } else if (cmd == CMD_START && mode != XIAOZHI_LISTENING) {
+                clear_subtitles();
                 if (mode == XIAOZHI_SPEAKING || mode == XIAOZHI_WAITING) {
                     if (esp_xiaozhi_chat_send_abort_speaking(chat, ESP_XIAOZHI_CHAT_ABORT_SPEAKING_REASON_STOP_LISTENING) != ESP_OK) goto done;
                 }

@@ -1,12 +1,19 @@
 #include "xiaozhi_app.h"
 #include "xiaozhi_voice.h"
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 extern const lv_font_t weather_font_32;
 extern const lv_font_t weather_font_48;
+extern const lv_font_t xiaozhi_subtitle_font;
 
 static lv_obj_t *s_status, *s_action, *s_face, *s_bars[7], *s_code_label;
+static lv_obj_t *s_subtitle_panel, *s_user_text, *s_assistant_text, *s_subtitle_placeholder;
+static xiaozhi_subtitles_t s_subtitle_snapshot;
+static uint32_t s_subtitle_revision = UINT32_MAX;
+static char s_user_line[sizeof(s_subtitle_snapshot.user) + 16];
+static char s_assistant_line[sizeof(s_subtitle_snapshot.assistant) + 16];
 static char s_last_code[32];
 static xiaozhi_state_t s_last = (xiaozhi_state_t)-1;
 
@@ -46,6 +53,25 @@ static void refresh(lv_timer_t *timer)
 {
     (void)timer;
     xiaozhi_state_t state = xiaozhi_voice_state();
+    xiaozhi_voice_subtitles(&s_subtitle_snapshot);
+    if (s_subtitle_revision != s_subtitle_snapshot.revision) {
+        s_subtitle_revision = s_subtitle_snapshot.revision;
+        snprintf(s_user_line, sizeof(s_user_line), "%s%s", s_subtitle_snapshot.user[0] ? "你：" : "", s_subtitle_snapshot.user);
+        snprintf(s_assistant_line, sizeof(s_assistant_line), "%s%s", s_subtitle_snapshot.assistant[0] ? "小智：" : "", s_subtitle_snapshot.assistant);
+        lv_label_set_text(s_user_text, s_user_line);
+        lv_label_set_text(s_assistant_text, s_assistant_line);
+        if (s_subtitle_snapshot.user[0]) lv_obj_clear_flag(s_user_text, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_user_text, LV_OBJ_FLAG_HIDDEN);
+        if (s_subtitle_snapshot.assistant[0]) lv_obj_clear_flag(s_assistant_text, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_assistant_text, LV_OBJ_FLAG_HIDDEN);
+        if (s_subtitle_snapshot.user[0] || s_subtitle_snapshot.assistant[0])
+            lv_obj_add_flag(s_subtitle_placeholder, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(s_subtitle_placeholder, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_update_layout(s_user_text);
+        lv_obj_set_y(s_assistant_text, s_subtitle_snapshot.user[0] ? lv_obj_get_height(s_user_text) + 16 : 8);
+        lv_obj_update_layout(s_subtitle_panel);
+        lv_obj_scroll_to_y(s_subtitle_panel, lv_obj_get_scroll_y(s_subtitle_panel) + lv_obj_get_scroll_bottom(s_subtitle_panel), LV_ANIM_OFF);
+    }
     if (state != s_last) {
         s_last = state;
         const char *status = "点击开始语音对话";
@@ -124,12 +150,12 @@ static void refresh(lv_timer_t *timer)
         for (int i = 0; i < 7; i++) {
             int h = heights[(phase + i) % (sizeof(heights) / sizeof(heights[0]))];
             lv_obj_set_height(s_bars[i], h);
-            lv_obj_align(s_bars[i], LV_ALIGN_CENTER, (i - 3) * 20, 0);
+            lv_obj_align(s_bars[i], LV_ALIGN_CENTER, (i - 3) * (lv_obj_get_width(s_face) / 9), 0);
         }
     } else {
         for (int i = 0; i < 7; i++) {
             lv_obj_set_height(s_bars[i], 18);
-            lv_obj_align(s_bars[i], LV_ALIGN_CENTER, (i - 3) * 20, 0);
+            lv_obj_align(s_bars[i], LV_ALIGN_CENTER, (i - 3) * (lv_obj_get_width(s_face) / 9), 0);
         }
     }
 }
@@ -140,12 +166,12 @@ void xiaozhi_app_init(lv_obj_t *page, int width, int height)
     lv_obj_set_pos(title, width * 5 / 100, height * 3 / 100);
     lv_obj_t *brand = caption(page, "XIAOZHI  /  VOICE", &lv_font_montserrat_16, 0x91A6BE);
     lv_obj_align_to(brand, title, LV_ALIGN_OUT_RIGHT_MID, 16, 0);
-    int size = LV_MIN(width * 28 / 100, height * 36 / 100);
-    s_face = panel(page, (width - size) / 2, height * 15 / 100, size, size, 0x20334B, size / 4);
+    int size = LV_MIN(width * 22 / 100, height * 24 / 100);
+    s_face = panel(page, (width - size) / 2, height * 12 / 100, size, size, 0x20334B, size / 4);
     lv_obj_set_style_border_width(s_face, 3, 0);
     for (int i = 0; i < 7; i++) {
         s_bars[i] = panel(s_face, 0, 0, 10, 18, 0x62DDB2, 5);
-        lv_obj_align(s_bars[i], LV_ALIGN_CENTER, (i - 3) * 20, 0);
+        lv_obj_align(s_bars[i], LV_ALIGN_CENTER, (i - 3) * (size / 9), 0);
     }
     s_code_label = caption(s_face, "", &lv_font_montserrat_24, 0xF0F5FC);
     lv_obj_center(s_code_label);
@@ -153,10 +179,25 @@ void xiaozhi_app_init(lv_obj_t *page, int width, int height)
     s_status = caption(page, "", &weather_font_32, 0xD9E7F4);
     lv_obj_set_width(s_status, width * 90 / 100);
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_status, LV_ALIGN_CENTER, 0, height * 13 / 100);
+    lv_obj_align(s_status, LV_ALIGN_TOP_MID, 0, height * 38 / 100);
+    s_subtitle_panel = panel(page, width * 5 / 100, height * 49 / 100,
+                             width * 90 / 100, height * 27 / 100, 0x20334B, 16);
+    lv_obj_add_flag(s_subtitle_panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_subtitle_panel, LV_DIR_VER);
+    lv_obj_set_style_pad_all(s_subtitle_panel, 8, 0);
+    s_subtitle_placeholder = caption(s_subtitle_panel, "等待字幕", &xiaozhi_subtitle_font, 0x91A6BE);
+    lv_obj_center(s_subtitle_placeholder);
+    s_user_text = caption(s_subtitle_panel, "", &xiaozhi_subtitle_font, 0x91A6BE);
+    s_assistant_text = caption(s_subtitle_panel, "", &xiaozhi_subtitle_font, 0xD9E7F4);
+    lv_obj_set_width(s_user_text, LV_PCT(100));
+    lv_obj_set_width(s_assistant_text, LV_PCT(100));
+    lv_label_set_long_mode(s_user_text, LV_LABEL_LONG_WRAP);
+    lv_label_set_long_mode(s_assistant_text, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(s_user_text, 0, 0);
+    lv_obj_set_pos(s_assistant_text, 0, 8);
     lv_obj_t *button = lv_btn_create(page);
     lv_obj_set_size(button, LV_MAX(200, width * 22 / 100), LV_MAX(52, height * 11 / 100));
-    lv_obj_align(button, LV_ALIGN_CENTER, 0, height * 29 / 100);
+    lv_obj_align(button, LV_ALIGN_TOP_MID, 0, height * 80 / 100);
     lv_obj_set_style_radius(button, 18, 0);
     lv_obj_set_style_shadow_width(button, 0, 0);
     lv_obj_add_event_cb(button, action_clicked, LV_EVENT_CLICKED, NULL);
