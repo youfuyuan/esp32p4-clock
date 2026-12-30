@@ -11,7 +11,8 @@ typedef enum {
     XIAOZHI_WAITING,
     XIAOZHI_SPEAKING,
     XIAOZHI_NETWORK_ERROR,
-    XIAOZHI_AUDIO_ERROR
+    XIAOZHI_AUDIO_ERROR,
+    XIAOZHI_MEMORY_ERROR
 } xiaozhi_state_t;
 
 xiaozhi_state_t xiaozhi_voice_state(void);

@@ -37,7 +37,7 @@ static void action_clicked(lv_event_t *event)
     (void)event;
     xiaozhi_state_t state = xiaozhi_voice_state();
     if (state == XIAOZHI_LISTENING) xiaozhi_voice_stop();
-    else if (state == XIAOZHI_NETWORK_ERROR) xiaozhi_voice_open();
+    else if (state == XIAOZHI_NETWORK_ERROR || state == XIAOZHI_MEMORY_ERROR) xiaozhi_voice_open();
     else if (state != XIAOZHI_NEEDS_CONFIG && state != XIAOZHI_CONNECTING &&
              state != XIAOZHI_ACTIVATING) xiaozhi_voice_start();
 }
@@ -91,6 +91,11 @@ static void refresh(lv_timer_t *timer)
             action = "重试";
             color = 0xFF8885;
             break;
+        case XIAOZHI_MEMORY_ERROR:
+            status = "RAM 分配失败";
+            action = "重试";
+            color = 0xFF8885;
+            break;
         default: break;
         }
         lv_label_set_text(s_status, status);
@@ -117,7 +122,7 @@ static void refresh(lv_timer_t *timer)
         phase++;
         static const unsigned heights[] = {22, 38, 56, 72, 56, 38, 22, 30};
         for (int i = 0; i < 7; i++) {
-            int h = heights[(phase + i) % 8];
+            int h = heights[(phase + i) % (sizeof(heights) / sizeof(heights[0]))];
             lv_obj_set_height(s_bars[i], h);
             lv_obj_align(s_bars[i], LV_ALIGN_CENTER, (i - 3) * 20, 0);
         }

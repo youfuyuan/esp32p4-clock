@@ -18,6 +18,9 @@
 #define CLOUD_OTA_URL "https://api.tenclass.net/xiaozhi/ota/"
 #define MAX_OPUS 2048
 #define MAX_INCOMING 4096
+/* ESP-IDF task stack sizes are in bytes. Opus encoding can need about 40 KB
+ * of stack, in addition to the session and network call frames. */
+#define VOICE_TASK_STACK_BYTES (64 * 1024)
 
 typedef enum { CMD_OPEN, CMD_START, CMD_STOP, CMD_CLOSE } command_t;
 typedef enum { MSG_AUDIO, MSG_TTS_START, MSG_TTS_STOP, MSG_ERROR } message_kind_t;
@@ -277,6 +280,12 @@ static xiaozhi_state_t run_session(bool mqtt, bool websocket, bool *cancelled)
                 result = XIAOZHI_AUDIO_ERROR;
                 goto done;
             }
+            static bool stack_reported;
+            if (!stack_reported) {
+                ESP_LOGI(TAG, "Voice task minimum free stack: %u bytes",
+                         (unsigned)uxTaskGetStackHighWaterMark(NULL));
+                stack_reported = true;
+            }
             if (!uxQueueMessagesWaiting(s_commands) &&
                 esp_xiaozhi_chat_send_audio_data(chat, (const char *)packet, length) != ESP_OK) goto done;
         } else {
@@ -335,8 +344,9 @@ static void send_command(command_t cmd)
         s_commands = xQueueCreateStatic(8, sizeof(command_t), s_cmd_bytes, &s_cmd_storage);
         s_messages = xQueueCreateStatic(64, sizeof(message_t *), s_msg_bytes, &s_msg_storage);
         if (!s_commands || !s_messages ||
-            xTaskCreate(voice_task, "xiaozhi_voice", 12288, NULL, 5, &s_task) != pdPASS) {
-            set_state(XIAOZHI_AUDIO_ERROR);
+            xTaskCreate(voice_task, "xiaozhi_voice", VOICE_TASK_STACK_BYTES, NULL, 5, &s_task) != pdPASS) {
+            ESP_LOGE(TAG, "Unable to allocate voice task stack (%u bytes)", (unsigned)VOICE_TASK_STACK_BYTES);
+            set_state(XIAOZHI_MEMORY_ERROR);
             return;
         }
     }
