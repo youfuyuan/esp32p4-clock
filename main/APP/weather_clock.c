@@ -8,6 +8,7 @@
 #include "wifi_ui.h"
 #include "wifi_connect.h"
 #include "xiaozhi_app.h"
+#include "server_monitor.h"
 #include "esp_lvgl_port.h"
 #include "lvgl.h"
 #include "esp_log.h"
@@ -331,6 +332,7 @@ void weather_clock_ui_init(void)
     desktop_tools_init(forecast_page, focus_page, settings_page, sw, sh);
     countdown_timer_init(pages[DESKTOP_APP_TIMER], sw, sh);
     xiaozhi_app_init(pages[DESKTOP_APP_XIAOZHI], sw, sh);
+    server_monitor_ui_init(pages[DESKTOP_APP_SERVER], sw, sh);
     clock_ui_apply_settings();
     lv_timer_create(update_clock, 250, NULL);
     desktop_home_init(screen, pages, sw, screen_h);
@@ -343,6 +345,9 @@ esp_err_t weather_clock_start(void)
     tzset();
     s_events = xEventGroupCreate();
     if (!s_events) return ESP_ERR_NO_MEM;
+    if (server_monitor_start() != ESP_OK) {
+        ESP_LOGW(TAG, "Server monitor task unavailable");
+    }
     if (xTaskCreate(wifi_status_task, "wifi_status", 4096, NULL, 3, NULL) != pdPASS) {
         ESP_LOGW(TAG, "Wi-Fi signal display task unavailable");
     }

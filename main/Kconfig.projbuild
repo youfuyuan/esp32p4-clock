@@ -5,6 +5,15 @@ menu "Smart Weather Clock"
         default 15
 endmenu
 
+menu "Server Monitor"
+    config DESKTOP_SERVER_URL
+        string "Ubuntu metrics URL"
+        default ""
+        help
+            Full URL of the collector endpoint, including /metrics.
+            Leave empty to show the setup message in the app.
+endmenu
+
 menu "XiaoZhi Voice"
     config XIAOZHI_AUDIO_ENABLE
         bool "Enable I2S voice hardware"

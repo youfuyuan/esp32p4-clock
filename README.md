@@ -32,6 +32,25 @@
 
 设置保存在设备中。番茄钟进度和完成轮数保留到设备重启为止。
 
+## Ubuntu 服务器监控
+
+桌面上的 **Server** 应用显示 CPU、内存、根磁盘使用率、系统负载、网络收发速率，以及 CPU 和内存占用前 8 个进程。向下滑动可查看 Docker 容器状态。列表最多显示 10 个容器，汇总数量包含全部容器。界面使用英文指标名称。
+
+在 Ubuntu 服务器上运行采集服务。将工程中的 `tools/server_monitor` 目录复制到服务器，在该目录执行以下命令。
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python collector.py --bind 192.168.1.10 --port 8765
+```
+
+将 `192.168.1.10` 替换为服务器在设备可访问的局域网地址。服务默认仅监听本机地址。该接口使用 HTTP 且无身份验证，仅适用于可信局域网。采集服务需要能执行 `docker ps -a` 才能显示容器状态，无法读取时屏幕显示 Docker unavailable。可用 `--disk /挂载点` 选择磁盘，默认监控 `/`。
+
+在工程中运行 `idf.py menuconfig`，进入 **Server Monitor → Ubuntu metrics URL**，填写完整地址，例如 `http://192.168.1.10:8765/metrics`，然后重新编译和烧录。打开桌面 Server 应用即可查看数据。采集端约每 2 秒采样，设备在页面打开期间约每 3 秒请求一次。请求失败时保留上次数据并显示离线提示。
+
+进程 CPU 百分比按单个逻辑核为 100% 计算，多线程进程可能超过 100%。内存排行按进程常驻内存大小排序。网络速率汇总服务器所有网络接口的收发字节计数。
+
 ## 编译与烧录
 
 在已加载 ESP-IDF 环境的终端中运行 `idf.py build`。首次配置联网参数可使用 `idf.py menuconfig` 中的 Smart Weather Clock 菜单。

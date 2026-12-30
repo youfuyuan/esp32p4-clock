@@ -4,6 +4,7 @@
 #include "wifi_ui.h"
 #include "xiaozhi_app.h"
 #include "xiaozhi_voice.h"
+#include "server_monitor.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,8 +14,8 @@ extern const lv_font_t weather_font_32;
 extern const lv_font_t weather_font_48;
 extern const lv_font_t weather_font_112;
 
-static const char *const names[DESKTOP_APP_COUNT] = {"时钟", "天气", "七日预报", "番茄钟", "计时器", "设置中心", "小智"};
-static const uint32_t colors[DESKTOP_APP_COUNT] = {0x63C7FF, 0xFFC16B, 0x72D9C4, 0xFF8885, 0xF1A963, 0xB4A4FF, 0x62DDB2};
+static const char *const names[DESKTOP_APP_COUNT] = {"时钟", "天气", "七日预报", "番茄钟", "计时器", "设置中心", "小智", "Server"};
+static const uint32_t colors[DESKTOP_APP_COUNT] = {0x63C7FF, 0xFFC16B, 0x72D9C4, 0xFF8885, 0xF1A963, 0xB4A4FF, 0x62DDB2, 0x69BFFF};
 static struct {
     lv_obj_t *pages[DESKTOP_APP_COUNT], *home, *recent, *nav;
     lv_obj_t *time, *date, *wifi, *weather_city, *temperature, *condition, *sky_icon;
@@ -123,6 +124,15 @@ static void draw_icon(lv_event_t *event)
         line(&d, 64, 25, 38, 51, 4);
         line(&d, 38, 51, 64, 75, 4);
         line(&d, 62, 51, 36, 75, 4);
+    } else if (app == DESKTOP_APP_SERVER) {
+        for (int i = 0; i < 3; i++) {
+            int y = 25 + i * 18;
+            shape(&d, 23, y, 77, y + 13, 4);
+            d.color = 0x223249;
+            shape(&d, 29, y + 4, 35, y + 10, 100);
+            line(&d, 45, y + 7, 68, y + 7, 3);
+            d.color = colors[app];
+        }
     } else if (app == DESKTOP_APP_XIAOZHI) {
         shape(&d, 23, 28, 77, 70, 18);
         d.color = 0x223249;
@@ -148,6 +158,7 @@ static void draw_icon(lv_event_t *event)
 
 static void show_page(int page)
 {
+    server_monitor_set_active(page == DESKTOP_APP_SERVER);
     if (s.current == DESKTOP_APP_XIAOZHI && page != DESKTOP_APP_XIAOZHI) xiaozhi_app_close();
     if (page == DESKTOP_APP_XIAOZHI && s.current != DESKTOP_APP_XIAOZHI) xiaozhi_voice_open();
     for (int i = 0; i < DESKTOP_APP_COUNT; i++) {
